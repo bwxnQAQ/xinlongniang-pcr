@@ -28,13 +28,14 @@ class Feature:
     group: str = "other"             # main（最上面那一栏）/ other（「其他」）/ test（「测试」）/ hidden（不出按钮，界面自己调）
     confirm: str = ""                # 点之前要玩家确认的话；空着 = 不问
     sim: bool = True                 # 要不要模拟程序：要的话模拟程序没准备好（没下载、在准备、在热身、没接上）时不能开
+    anytime: bool = False            # 模拟程序什么样都能开（没下载、在下载、在准备、在热身）：导出排查包——模拟程序出问题时正要用它
 
 
 MAZE = Feature("maze", "黎明界迷宫", "照排队表一局一局打；不勾「使用门票」只打一局，走到最终首领跟前停下",
                "tools/maze.py", group="main")
 OTHERS: list[Feature] = [                       # 「其他」那一栏只有按钮，不带说明
     Feature("scan", "扫描角色和练度", "", "tools/scan.py"),
-    Feature("export", "导出排查包", "", "tools/export_report.py", sim=False),
+    Feature("export", "导出排查包", "", "tools/export_report.py", sim=False, anytime=True),   # 2026-12-06：没下载模拟程序时也要能导
     Feature("reset", "恢复初始状态", "", "tools/reset.py", sim=False,
             confirm="恢复初始状态会删掉这台电脑上工具自己存的东西：界面记住的选择、运行记录和截图、边打边学的头像、扫描写的账号数据、公会成绩。\n\n"
                     "游戏、模拟器、PCRCalculator 和这个项目的代码都不动。删了就找不回来，确定吗？"),

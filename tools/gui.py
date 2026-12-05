@@ -291,9 +291,10 @@ class Launcher:
 
     def sim_blocked(self, feature: FT.Feature) -> str:
         """模拟程序还没好时不开功能：没有模拟程序、在下载、在准备、在热身——一律不开（2026-12-02 用户定）；
-        模拟程序没接上（出错）时，不用模拟程序的几项（导出排查包、恢复初始状态、更新）照样能开，好排查。"""
+        模拟程序没接上（出错）时，不用模拟程序的几项（导出排查包、恢复初始状态、更新）照样能开，好排查。
+        导出排查包什么时候都能开（2026-12-06：有玩家模拟程序没了要重新下载，排查包也导不出来）。"""
         why = self.sim.blocked()
-        if not why or feature.key == FT.UPDATE.key:      # 更新新龙娘pcr 不用等模拟程序
+        if not why or feature.key == FT.UPDATE.key or feature.anytime:      # 更新新龙娘pcr、导出排查包不用等模拟程序
             return ""
         if not feature.sim and self.sim.state == OFF and not self.sim.missing and not self.sim.job:
             return ""
@@ -428,7 +429,7 @@ class Launcher:
         prefs = self.load_prefs()
         values = RunOptions.from_dict(prefs.get("maze")).to_dict()
         feats = FT.all_features(self.root)
-        rows = lambda group: [{"key": f.key, "title": f.title, "desc": f.desc, "confirm": f.confirm, "sim": f.sim}      # noqa: E731
+        rows = lambda group: [{"key": f.key, "title": f.title, "desc": f.desc, "confirm": f.confirm, "sim": f.sim, "anytime": f.anytime}      # noqa: E731
                               for f in feats.values() if f.group == group]
         return {"maze": {"ready": FT.MAZE.key in feats, "title": FT.MAZE.title, "desc": FT.MAZE.desc,
                          "specs": [dict(s, value=values[s["key"]]) for s in RunOptions.specs()],

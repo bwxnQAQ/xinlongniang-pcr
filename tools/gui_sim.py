@@ -81,10 +81,19 @@ class SimKeeper:
             cfg = self.cfg_loader()
             where = install.server_dir(cfg)
             if not where or find_exe(where) is None:
-                self.missing = True
-                self.state, self.phase = OFF, "没接模拟：还没有 PCRCalculator 的模拟程序"
-                self.reason = "还没有 PCRCalculator 的模拟程序"
-                return
+                back = install.recover(cfg)          # 记录丢了、可装好过的那一份还完整：接着用它，不叫人重新下载
+                if back:
+                    self.note(f"  装好的记录对不上了（{where or '没有记录'}），接着用装好过、体检通过过的 {back['tag']}：{back['server_dir']}")
+                    where = back["server_dir"]
+                else:
+                    why, lines = install.why_missing(cfg)
+                    self.log("  找不到模拟程序：" + why)
+                    for line in lines:
+                        self.log("    " + line)
+                    self.missing = True
+                    self.state, self.phase = OFF, "没接模拟：" + why
+                    self.reason = why
+                    return
             self.missing = False
             self.state, self.phase, self.reason = PREPARING, "模拟正在准备", ""
             sim = Simulator(cfg, None)
@@ -334,7 +343,9 @@ class SimKeeper:
             install.set_current(rel.tag, folder)
             if (self.cfg_loader().get("sim") or {}).get("server_dir"):
                 config.save_patch({"sim": {"server_dir": ""}})      # 以后用下载的这一份（你自己装的那一份不动）
-            self.note(f"  PCRCalculator {rel.version} 装好了：{result['message']}。旧版留着：{old_dir or '（没有）'}")
+            same = bool(old_dir) and Path(old_dir) == Path(folder)          # 装的是同一版（重新下载 / 导入）：原来那一份已经换掉了，不是「留着」
+            self.note(f"  PCRCalculator {rel.version} 装好了：{result['message']}。"
+                      + ("原来同一版的那一份换成了这一份。" if same else f"旧版留着：{old_dir or '（没有）'}"))
             self.update = {}
         except Exception as e:  # noqa: BLE001 —— 下载、体检失败：继续用原来的
             self.last_error = f"{type(e).__name__}: {e}"

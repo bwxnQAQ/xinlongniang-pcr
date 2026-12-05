@@ -118,6 +118,7 @@ def env_info(root: Path) -> dict[str, Any]:
             pass
         info["sim"] = {"server_dir": where, "version": install.version_of(where), "state": state.get("state", ""),
                        "reason": state.get("reason", ""), "cn_version": state.get("cn_version", "")}
+        info["sim"]["files"] = install.describe()         # 装好的记录和 versions 里每一份现在什么样（模拟程序「没了」时看少的是哪样）
     except Exception:  # noqa: BLE001
         pass
     try:                                             # 代码有没有被动过：记最新改动的那个文件和时间

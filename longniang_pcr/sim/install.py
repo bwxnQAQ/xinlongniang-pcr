@@ -245,6 +245,96 @@ def extracted(rel: Release) -> Path | None:
     return folder if (root / "来源.txt").is_file() and find_exe(folder) is not None else None
 
 
+# ---------------------------------------------------------------- 找不到模拟程序时：缺了什么、能不能接着用
+# 2026-12-06 用户转来的：有玩家把程序关了一小时再打开，又要重新下载 PCRCalculator（导出排查包也被挡住了）。
+# 工具自己不删 versions 里的东西（只有重新取出同一版时先清掉那一份），PCRCalculator 也没有比 2.11.1 新的版本；
+# 当时又什么都没记，排查包里看不出少的是哪样。现在：找不到就把看到的都记进 logs/模拟安装.log，界面上说清楚少了什么；
+# 记录丢了、可装好过（体检通过过）的那一份还完整，就接着用它，不叫人重新下载。
+def folder_text(folder: Path) -> str:
+    """一个 server 文件夹现在什么样：几个文件、主程序在不在、最后改动的时间（versions 里的还看「来源.txt」在不在）。"""
+    from longniang_pcr.sim.server import find_exe
+    folder = Path(folder)
+    if not folder.is_dir():
+        return f"{folder}：不在了"
+    n, newest = 0, 0.0
+    for f in folder.rglob("*"):
+        try:
+            if f.is_file():
+                n += 1
+                newest = max(newest, f.stat().st_mtime)
+        except OSError:
+            pass
+        if n >= 20000:
+            break
+    text = f"{folder}：{n} 个文件，主程序 PCRCalculatorServer.exe {'在' if find_exe(folder) is not None else '不在'}"
+    if folder.parent.parent == home() / "versions":
+        text += f"，来源.txt {'在' if (folder.parent / '来源.txt').is_file() else '不在'}"
+    return text + (f"，最后改动 {time.strftime('%Y-%m-%d %H:%M', time.localtime(newest))}" if newest else "")
+
+
+def describe() -> list[str]:
+    """装好的记录（current.json）和 versions 里每一份现在什么样，一份一行。"""
+    rec_file = home() / "current.json"
+    rec = _read(rec_file)
+    lines = ["装好的记录 current.json：" + (json.dumps(rec, ensure_ascii=False) if rec else "读不出来" if rec_file.exists() else "没有")]
+    vers = home() / "versions"
+    roots = sorted(r for r in vers.iterdir() if r.is_dir()) if vers.is_dir() else []
+    return lines + ([folder_text(r / "server") for r in roots] or ["versions 里什么也没有"])
+
+
+def why_missing(cfg: dict[str, Any]) -> tuple[str, list[str]]:
+    """找不到模拟程序：给界面的一句话，和记进日志的几行（describe 那几行）。"""
+    own = str((cfg.get("sim") or {}).get("server_dir") or "")
+    if own:
+        lines = [f"设置里写的模拟程序位置：{own}", folder_text(Path(own))]
+        if not Path(own).is_dir():
+            return f"设置里写的 PCRCalculator 模拟程序文件夹不在了：{own}", lines
+        return f"设置里写的文件夹里找不到 PCRCalculator 的主程序（PCRCalculatorServer.exe）：{own}", lines
+    lines = describe()
+    rec = _read(home() / "current.json")
+    d = Path(rec["server_dir"]) if rec.get("server_dir") else None
+    if d is None:
+        vers = home() / "versions"
+        if not (vers.is_dir() and any(r.is_dir() for r in vers.iterdir())):
+            return "还没有 PCRCalculator 的模拟程序", lines
+        return "还没有装好的 PCRCalculator（留着的几份不完整、或者没体检通过过）", lines
+    if not d.is_dir():
+        return f"装好的 PCRCalculator 整个文件夹不在了（{d}），可能是被清理软件删了", lines
+    return (f"装好的 PCRCalculator 文件夹还在，主程序 PCRCalculatorServer.exe 却不见了——多半是杀毒软件把它删了或隔离了（{d}）。"
+            "可以在杀毒软件里把它恢复、把这个文件夹设成信任；或者设成信任以后再下载一次"), lines
+
+
+def _tag_of(root: Path) -> str:
+    """versions/<版本> 旁边「来源.txt」第一行写的版本标签（「PCRCalculator v2.11.1」→ v2.11.1）。"""
+    try:
+        first = (root / "来源.txt").read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, IndexError, UnicodeDecodeError):
+        return ""
+    m = re.match(r"PCRCalculator\s+(\S+)", first)
+    return m.group(1) if m else ""
+
+
+def recover(cfg: dict[str, Any]) -> dict[str, str]:
+    """装好的记录丢了、或者记的那个文件夹不能用了，可 versions 里还有一份完整（主程序和「来源.txt」都在）、而且体检通过过的：
+    接着用它（有几份就用最新的），记录照它重写。设置里写了你自己装的那一份时不管（那是你定的）。返回 {"tag", "server_dir"}，没有能用的返回 {}。"""
+    from longniang_pcr.sim.server import find_exe
+    if (cfg.get("sim") or {}).get("server_dir"):
+        return {}
+    passed = set((_read(home() / "health.json").get("results") or {}))
+    vers = home() / "versions"
+    best: tuple[tuple[int, ...], str, Path] | None = None
+    for root in (sorted(vers.iterdir()) if vers.is_dir() else []):
+        tag, folder = _tag_of(root), root / "server"
+        if tag and tag in passed and find_exe(folder) is not None:
+            key = _version_key(tag)
+            if best is None or key > best[0]:
+                best = (key, tag, folder)
+    if best is None:
+        return {}
+    set_current(best[1], best[2])
+    return {"tag": best[1], "server_dir": str(best[2])}
+
+
 # ---------------------------------------------------------------- 本地导入
 # 2026-12-06 用户要的：连不上 GitHub、或者手里已经有下好的包的玩家，把 PCRCalculator 的 Windows 完整包放进程序文件夹里的「导入」，
 # 点「开始导入」。取出来放的地方、体检、通过了才用，都和在线下载的一样；不同的只是包从哪来。

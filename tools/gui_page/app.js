@@ -215,22 +215,27 @@ function setButtons(){
     b.title = why || b.dataset.t;
   }
 }
-// 模拟程序还没好（没下载、在下载、在准备、在热身）时功能都不能点；没接上时只有不用模拟程序的几项（导出排查包、恢复初始状态）能点
+// 模拟程序还没好（没下载、在下载、在准备、在热身）时功能都不能点；没接上时只有不用模拟程序的几项（导出排查包、恢复初始状态）能点；
+// 导出排查包什么时候都能点（anytime）
+function featItem(key){ return [].concat(menu.other || [], menu.test || []).find(x => x.key === key); }
 function featNeedsSim(key){
   if (key === 'maze') return true;
-  const it = [].concat(menu.other || [], menu.test || []).find(x => x.key === key);
+  const it = featItem(key);
   return !it || it.sim !== false;
 }
 function simWhy(key){
   const b = simBrief;
   if (!b || !b.blocked) return '';
+  const it = featItem(key);
+  if (it && it.anytime) return '';
   if (!featNeedsSim(key) && b.state === '没接模拟' && !b.missing && !b.job) return '';
   return b.blocked;
 }
 function simStatus(b){            // 没有在跑的功能、模拟程序又没好的时候，最上面那一栏写什么
   if (!b || !b.blocked) return null;
   if (b.job === 'download' || b.job === 'sync' || b.job === 'import') return {cls: 'run', what: b.job === 'import' ? '正在导入模拟程序' : '正在下载模拟程序', doing: b.text + '，弄完才能操作'};
-  if (b.missing) return {cls: 'ask', what: '还没有模拟程序', doing: '先下载 PCRCalculator 的模拟程序才能用——点下面「模拟」那一行'};
+  if (b.missing) return {cls: 'ask', what: '还没有模拟程序',
+                         doing: (b.reason && b.reason !== '还没有 PCRCalculator 的模拟程序' ? b.reason + '。' : '') + '先下载 PCRCalculator 的模拟程序才能用——点下面「模拟」那一行'};
   if (b.job === 'start' || b.state === '模拟正在准备')
     return {cls: 'run', what: '模拟正在准备', doing: 'PCRCalculator 在加载数据（' + (b.waited || 0) + ' 秒），好了以后热身，热完才能操作'};
   if (b.job === 'warm'){
