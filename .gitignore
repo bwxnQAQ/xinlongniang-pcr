@@ -1,6 +1,7 @@
 # 使用者自己的东西：运行记录、截图、排查包、扫描的账号数据、学到的数据——不进仓库
 logs/
 排查包/
+导入/
 data/learned/
 data/account*.json
 data/gamedata/

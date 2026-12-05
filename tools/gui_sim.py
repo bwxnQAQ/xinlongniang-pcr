@@ -1,13 +1,15 @@
 """界面后台里管模拟程序的那一块：窗口一打开就在后台把 PCRCalculator 的模拟程序开起来（第一次要加载数据），
 准备好了先热身；窗口关掉时关掉它。跑迷宫、扫描这些功能的子程序直接接上这一个用（见 longniang_pcr/sim/simulator.py）。
 
-还管：首次设置时下载模拟程序（下载前在界面上写明来源、大小、许可证，同意要你自己点）、换成你自己装好的那一份、
+还管：首次设置时下载模拟程序（下载前在界面上写明来源、大小、许可证，同意要你自己点）、本地导入（连不上 GitHub、手里已经有包的，
+把包放进程序文件夹里的「导入」再点「开始导入」，2026-12-06 用户要的）、换成你自己装好的那一份、
 每次打开界面查一次有没有新版：有就自动同步（2026-12-05 用户定，不再弹窗问）——下新版 → 体检 → 通过了才换过去（旧版留着，不通过就继续用旧版）。
 新版的许可证和你同意过的那一份不一样、或者用的是你自己装的那一份时不自动换，照以前那样弹窗问。
 界面上：开发版有「模拟和账号」那一栏；正式版没有那一栏，只有状态下面「模拟」那一行——下载、同步、重启都是点那一行。
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import traceback
@@ -21,6 +23,7 @@ from longniang_pcr.sim.server import find_exe
 from longniang_pcr.sim.simulator import OFF, PREPARING, READY, SimDown, Simulator, cn_time_text
 
 ACCOUNT = "data/account.json"
+FETCHING = ("download", "sync", "import")       # 在下载 / 同步 / 导入模拟程序：这段时间功能都不能开、不能重启它
 
 
 class SimKeeper:
@@ -38,7 +41,7 @@ class SimKeeper:
         self.warm_net = ""                         # 热身时下载资源的进度（一句话，没下过东西是空串）
         self.warm_error = ""                       # 界面这边的热身没做完：为什么（做完了、或者跑迷宫那边热好了，就不提）
         self._warm_seen: tuple = ()                # 共用记录里热身好了没有：(状态文件和账号文件的修改时间, 端口) → 结果，一秒看好几次，不用每次都算
-        self.job = ""                              # 正在做的事：start / warm / download / sync
+        self.job = ""                              # 正在做的事：start / warm / download / sync / import
         self.download = {"done": 0, "total": 0}
         self.update: dict[str, Any] = {}
         self.auto = "pending"                      # 有新版时自动同步吗：pending 还没定 / on 自动同步 / ask 要弹窗问 / "" 没有新版
@@ -180,8 +183,8 @@ class SimKeeper:
     def restart(self) -> tuple[bool, str]:
         if self.busy():
             return False, "有功能在运行，先等它结束"
-        if self.job in ("download", "sync"):
-            return False, "正在下载，等下完"
+        if self.job in FETCHING:
+            return False, "正在下载 / 导入，等它弄完"
         self._stop_warm.set()
         for _ in range(100):
             if self.job not in ("warm",):
@@ -218,49 +221,102 @@ class SimKeeper:
                 "url": rel.asset_url, "source": install.SOURCE_URL, "license_name": install.LICENSE_NAME,
                 "license_url": install.LICENSE_URL.format(tag=rel.tag), "license": install.fetch_license(rel.tag)[:20000]}
 
+    def _close_sim(self) -> None:
+        self._stop_warm.set()
+        with self.lock:
+            sim, self.sim = self.sim, None
+        if sim is not None:
+            sim.close()
+
+    # ---- 本地导入（2026-12-06 用户要的）----
+    def import_info(self) -> dict[str, Any]:
+        """「本地导入」那几步要用的：「导入」文件夹在哪、去哪下载包、现在知道的最新版叫什么、许可证。不联网（最新版用上次查到的）。"""
+        rel = (self.update or {}).get("release") or install.check_memo().get("release") or {}
+        tag = str(rel.get("tag") or "")
+        found = install.find_local(install.import_dir(self.root))
+        return {"ok": True, "dir": str(install.import_dir(self.root)), "page": install.SOURCE_URL + "/releases",
+                "asset": str(rel.get("asset_name") or ""), "size_mb": round(int(rel.get("size") or 0) / 1e6) if rel.get("size") else 0,
+                "license_name": install.LICENSE_NAME, "license_url": install.LICENSE_URL.format(tag=tag) if tag else install.SOURCE_URL,
+                "found": found.path.name if found is not None else ""}
+
+    def open_import(self) -> tuple[bool, str]:
+        """建好「导入」文件夹，在资源管理器里打开它。"""
+        d = install.import_dir(self.root)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            if hasattr(os, "startfile"):
+                os.startfile(str(d))                     # noqa: S606 —— 只是打开一个文件夹给你放东西
+                return True, ""
+        except OSError as e:
+            return False, f"打不开「导入」文件夹：{e}（它在 {d}）"
+        return True, f"「导入」文件夹在：{d}"
+
+    def import_local(self) -> tuple[bool, str]:
+        """「导入」里找到 PCRCalculator 的包就开始导入（后台做：取出、体检、通过了才换过去）。"""
+        if self.busy():
+            return False, "有功能在运行，先等它结束"
+        local = install.find_local(install.import_dir(self.root))
+        if local is None:
+            return False, ("「导入」文件夹里没找到 PCRCalculator 的包。要放的是 PCRCalculator 发布页上名字以「win-x64.zip」结尾的压缩包"
+                           "（不用解压），或者把它解压出来的整个文件夹放进去。源码包（Source code）不行。\n\n「导入」文件夹在："
+                           + str(install.import_dir(self.root)))
+        with self.lock:
+            if self.job in FETCHING:
+                return False, "已经在下载 / 导入了"
+            self.job = "import"
+        threading.Thread(target=self._install, args=(local,), name="sim-import", daemon=True).start()
+        return True, f"找到了 {local.path.name}（PCRCalculator {local.release.version}），开始导入。"
+
     def install_latest(self, sync: bool = False) -> tuple[bool, str]:
         if self.busy():
             return False, "有功能在运行，先等它结束"
         with self.lock:
-            if self.job in ("download", "sync"):
-                return False, "已经在下载了"
+            if self.job in FETCHING:
+                return False, "已经在下载 / 导入了"
             self.job = "sync" if sync else "download"
         threading.Thread(target=self._install, name="sim-install", daemon=True).start()
         return True, ""
 
-    def _install(self) -> None:
+    def _install(self, local: "install.Local | None" = None) -> None:
+        """装模拟程序：local 是 None 就从官方发布页下载；给了就用「导入」里找到的那个包。取出来以后体检、通过了才换过去，两种一样。"""
         old_dir = install.server_dir(self.cfg_loader())
         try:
-            rel = install.latest_release()
-            self.phase = f"正在下载 PCRCalculator {rel.version}"
-            self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{rel.size / 1e6:.0f} MB）")
-            lic = install.fetch_license(rel.tag)
-
             def prog(done: int, total: int) -> None:
                 self.download = {"done": done, "total": total}
-            folder = install.extracted(rel)
-            if folder is not None:                        # 上次下好、取出来了（体检没过）：直接再体检，不再下载一遍
-                self.note(f"  这一版上次已经下载、取出来了，直接用：{folder}")
-            else:
-                t0 = time.time()
-                zp = install.download(rel, prog, stop=self._closing.is_set)
-                self.log(f"  下载完了：{zp.stat().st_size / 1e6:.0f} MB，{time.time() - t0:.0f} 秒")
+            if local is not None:
+                rel = local.release
+                self.phase = f"正在导入 PCRCalculator {rel.version}"
+                self.note(f"  本地导入 PCRCalculator {rel.version}：{local.path}（{'压缩包' if local.kind == 'zip' else '文件夹'}）")
+                lic = install.local_license(local) or (install.fetch_license(rel.tag) if rel.tag.startswith("v") else "")
+                self._close_sim()                         # 导入的可能就是正在用的那一版：先关掉它再换文件
                 self.phase = "正在取出模拟程序"
-                folder = install.extract_server(zp, rel, lic)
+                folder = install.install_local(local, lic)
                 self.log(f"  取出来了：{folder}")
-                try:
-                    zp.unlink()
-                except OSError:
-                    pass
+                self.note("  导入好以后，「导入」里的那个包可以删掉（新龙娘pcr 不动它）。")
+            else:
+                rel = install.latest_release()
+                self.phase = f"正在下载 PCRCalculator {rel.version}"
+                self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{rel.size / 1e6:.0f} MB）")
+                lic = install.fetch_license(rel.tag)
+                folder = install.extracted(rel)
+                if folder is not None:                    # 上次下好、取出来了（体检没过）：直接再体检，不再下载一遍
+                    self.note(f"  这一版上次已经下载、取出来了，直接用：{folder}")
+                else:
+                    t0 = time.time()
+                    zp = install.download(rel, prog, stop=self._closing.is_set)
+                    self.log(f"  下载完了：{zp.stat().st_size / 1e6:.0f} MB，{time.time() - t0:.0f} 秒")
+                    self.phase = "正在取出模拟程序"
+                    folder = install.extract_server(zp, rel, lic)
+                    self.log(f"  取出来了：{folder}")
+                    try:
+                        zp.unlink()
+                    except OSError:
+                        pass
             if not install.has_rainbow(folder):              # 包里哪儿都没有：从官方仓库同一个版本里下这一个文件
                 self.phase = "正在补上模拟程序要用的对照表"
                 self.note("  " + install.ensure_rainbow(folder, rel.tag, prog) + "。")
             self.phase = "正在体检新版"
-            self._stop_warm.set()
-            with self.lock:
-                sim, self.sim = self.sim, None
-            if sim is not None:
-                sim.close()                          # 同一时间只开一个模拟程序（各要好几 GB 内存）
+            self._close_sim()                        # 同一时间只开一个模拟程序（各要好几 GB 内存）
             cfg = self.cfg_loader()
             cfg["sim"] = dict(cfg.get("sim") or {}, server_dir=str(folder))
             test = Simulator(cfg, None)
@@ -308,7 +364,7 @@ class SimKeeper:
             return "ask"
         self.auto = "on"
         self.note(f"  PCRCalculator 有新版本 {u.get('latest')}（现在是 {u.get('have') or '？'}）：自动同步——下载、体检，通过了才换过去，旧版留着。")
-        while self.busy() or self.job in ("start", "download", "sync"):
+        while self.busy() or self.job in ("start", *FETCHING):
             if self._closing.is_set():
                 return "on"
             time.sleep(idle_every)
@@ -350,8 +406,8 @@ class SimKeeper:
     def blocked(self) -> str:
         """功能现在能不能开（2026-12-02 用户定：没有模拟程序时任何功能都不能用；热身的时候不能操作）。
         能开返回空串；不能开返回说给人听的原因。准备、下载、热身都算「还没好」。"""
-        if self.job in ("download", "sync"):
-            return "正在下载 PCRCalculator 的模拟程序，下完才能用"
+        if self.job in FETCHING:
+            return "正在" + ("导入" if self.job == "import" else "下载") + " PCRCalculator 的模拟程序，弄完才能用"
         if self.missing:
             return "还没有 PCRCalculator 的模拟程序，先下载才能用"
         if self.job == "start" or self.state == PREPARING:
@@ -372,7 +428,7 @@ class SimKeeper:
             text = f"模拟正在准备（{self.waited:.0f} 秒）"
         elif self.job == "warm":
             text = f"正在热身 {self.warm[0]}/{self.warm[1]} 场" + (f" · {self.warm_net}" if self.warm_net else "")
-        elif self.job in ("download", "sync"):
+        elif self.job in FETCHING:
             d = self.download
             text = self.phase + (f"（{d['done'] / 1e6:.0f}/{d['total'] / 1e6:.0f} MB）" if d["total"] else "")
         elif self.state == READY and st is not None:

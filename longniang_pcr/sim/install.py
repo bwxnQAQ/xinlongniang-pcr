@@ -6,6 +6,8 @@
 - 检查新版：每天最多问一次 GitHub。有新版只提示，你点「同步」才下载。
 - 同步：下到新文件夹，跑一遍体检，通过了才换过去；旧版留着，不通过就继续用旧版。
 - 体检：一组固定的战斗请求，看接口还能不能用、返回的字段还在不在、结果和上一版比变没变（变了不算故障，说明它的算法或数据更新了）。
+- 本地导入（2026-12-06）：连不上 GitHub、手里已经有包的，把同一个 Windows 完整包（或者解压出来的文件夹）放进程序文件夹里的「导入」，
+  取出、体检、通过了才用，和下载的一样；包从哪来写在「来源.txt」里。
 """
 from __future__ import annotations
 
@@ -145,6 +147,11 @@ def check_update(cfg: dict[str, Any], force: bool = False, api: str = API_LATEST
     return {"have": have, "latest": rel.version, "newer": newer(rel.version, have), "release": asdict(rel), "checked": checked, "error": ""}
 
 
+def check_memo() -> dict[str, Any]:
+    """上一次查新版查到的（不联网）：{"latest", "release", "checked"}；没查成过是空的。"""
+    return _read(home() / "update_check.json")
+
+
 def fetch_license(tag: str, timeout: float = 15.0) -> str:
     try:
         return _get(LICENSE_RAW.format(tag=tag), timeout).decode("utf-8", "replace")
@@ -214,12 +221,19 @@ def extract_server(zip_path: Path, rel: Release, license_text: str = "") -> Path
                 with z.open(src) as f_in, open(out, "wb") as f_out:
                     shutil.copyfileobj(f_in, f_out)
                 note = f"补上：{RAINBOW_REL.as_posix()}（从同一个包里的 {src.filename} 取的，模拟程序反哈希数据库要用，server 文件夹里没带）\n"
+    _write_source(root, rel, note, license_text)
+    return target
+
+
+def _write_source(root: Path, rel: Release, note: str = "", license_text: str = "") -> None:
+    """取出来的那一份旁边写上来源和许可证。「来源.txt」最后才写：有它 = 这一份是完整的（见 extracted）。"""
+    local = rel.asset_url.startswith(LOCAL_MARK)
     (root / "来源.txt").write_text(f"PCRCalculator {rel.tag}\n来源：{rel.asset_url}\n源码：{SOURCE_URL}\n许可证：{LICENSE_NAME}"
-                                  f"（{LICENSE_URL.format(tag=rel.tag)}）\n下载时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                                  f"（{LICENSE_URL.format(tag=rel.tag) if rel.tag.startswith('v') else SOURCE_URL}）\n"
+                                  f"{'导入' if local else '下载'}时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                                   "新龙娘pcr 原样使用这个程序，没有改动。\n" + note, encoding="utf-8")
     if license_text:
         (root / "LICENSE.txt").write_text(license_text, encoding="utf-8")
-    return target
 
 
 def extracted(rel: Release) -> Path | None:
@@ -229,6 +243,125 @@ def extracted(rel: Release) -> Path | None:
     root = home() / "versions" / rel.version
     folder = root / "server"
     return folder if (root / "来源.txt").is_file() and find_exe(folder) is not None else None
+
+
+# ---------------------------------------------------------------- 本地导入
+# 2026-12-06 用户要的：连不上 GitHub、或者手里已经有下好的包的玩家，把 PCRCalculator 的 Windows 完整包放进程序文件夹里的「导入」，
+# 点「开始导入」。取出来放的地方、体检、通过了才用，都和在线下载的一样；不同的只是包从哪来。
+IMPORT_DIR = "导入"
+LOCAL_MARK = "本地导入"
+VERSION_RE = re.compile(r"(\d+\.\d+\.\d+)")
+LICENSE_FILES = ("LICENSE", "LICENSE.txt", "LICENSE.md")
+SERVER_NAMES = ("PCRCalculatorServer.exe", "PCRCalculatorServer")
+
+
+@dataclass
+class Local:
+    path: Path                      # 放进「导入」的压缩包，或者解压出来的文件夹
+    kind: str                       # "zip" / "folder"
+    release: Release                # 照下载的那一份填：版本从名字里认，来源写「本地导入（文件名）」
+    server: str = ""                # 模拟程序在包里的哪儿（压缩包里的路径 / 文件夹里 server 文件夹的位置）
+
+
+def import_dir(root: str | Path) -> Path:
+    """本地导入时放包的文件夹：程序文件夹里的「导入」。"""
+    return Path(root) / IMPORT_DIR
+
+
+def _version_in(*texts: str) -> str:
+    for t in texts:
+        m = VERSION_RE.findall(str(t).replace("\\", "/"))
+        if m:
+            return m[-1]
+    return ""
+
+
+def _local_release(path: Path, version: str, size: int) -> Release:
+    return Release(tag=f"v{version}" if version else LOCAL_MARK, asset_name=path.name, asset_url=f"{LOCAL_MARK}（{path.name}）", size=size)
+
+
+def _zip_server(path: Path) -> str:
+    """压缩包里 server 文件夹下的模拟程序在哪；没有、或者不是能读的压缩包，返回空串（PCRCalculator 的源码包就没有）。"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                parts = Path(name.replace("\\", "/")).parts
+                if len(parts) >= 2 and parts[-2] == "server" and parts[-1] in SERVER_NAMES:
+                    return name
+    except (OSError, zipfile.BadZipFile):
+        return ""
+    return ""
+
+
+def _version_key(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+
+
+def find_local(folder: str | Path) -> Local | None:
+    """「导入」里找 PCRCalculator 的 Windows 完整包：压缩包（里面有 server 文件夹和模拟程序），或者解压出来的整个文件夹。
+    放了好几个用版本最新的，一样新的用最后放进来的。一个都没有返回 None。"""
+    base = Path(folder)
+    if not base.is_dir():
+        return None
+    found: list[tuple[tuple[int, ...], float, Local]] = []
+    for p in base.iterdir():
+        try:
+            if p.is_file() and p.suffix.lower() == ".zip":
+                inner = _zip_server(p)
+                if inner:
+                    rel = _local_release(p, _version_in(p.name, inner), p.stat().st_size)
+                    found.append((_version_key(rel.version), p.stat().st_mtime, Local(p, "zip", rel, inner)))
+            elif p.is_dir():
+                exes = sorted(e for name in SERVER_NAMES for e in p.rglob(name) if e.is_file())
+                exe = next((e for e in exes if e.parent.name == "server"), exes[0] if exes else None)
+                if exe is not None:
+                    rel = _local_release(p, _version_in(p.name, exe.relative_to(base)), 0)
+                    found.append((_version_key(rel.version), p.stat().st_mtime, Local(p, "folder", rel, str(exe.parent))))
+        except OSError:
+            continue
+    if not found:
+        return None
+    return max(found, key=lambda t: (t[0], t[1]))[2]
+
+
+def local_license(local: Local) -> str:
+    """包里带的许可证原文（LICENSE / LICENSE.txt / LICENSE.md）；没带返回空串。"""
+    try:
+        if local.kind == "zip":
+            with zipfile.ZipFile(local.path) as z:
+                name = next((n for n in z.namelist() if Path(n.replace("\\", "/")).name in LICENSE_FILES), None)
+                return z.read(name).decode("utf-8", "replace") if name else ""
+        hit = next((f for name in LICENSE_FILES for f in sorted(Path(local.path).rglob(name)) if f.is_file()), None)
+        return hit.read_text(encoding="utf-8", errors="replace") if hit else ""
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return ""
+
+
+def install_local(local: Local, license_text: str = "") -> Path:
+    """把找到的包放进运行目录（和下载的同一个地方：versions/<版本>/server），原样使用，不改它。
+    压缩包照下载的那一套取 server 文件夹；文件夹就把它的 server 整个复制过去。反哈希用的对照表 server 里没带时，从同一个包里找。"""
+    text = license_text or local_license(local)
+    if local.kind == "zip":
+        return extract_server(local.path, local.release, text)
+    rel = local.release
+    root = home() / "versions" / rel.version
+    target = root / "server"
+    (root / "来源.txt").unlink(missing_ok=True)
+    if target.exists():
+        shutil.rmtree(target)
+    root.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(local.server, target)
+    note = ""
+    if not has_rainbow(target):
+        src = next((f for f in sorted(Path(local.path).rglob("rainbow.json"))
+                    if f.parent.name == "Datas" and f.stat().st_size >= RAINBOW_MIN), None)
+        if src is not None:
+            out = target / RAINBOW_REL
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, out)
+            note = f"补上：{RAINBOW_REL.as_posix()}（从同一个文件夹里的 {src.relative_to(local.path).as_posix()} 取的，模拟程序反哈希数据库要用，server 文件夹里没带）\n"
+    _write_source(root, rel, note, text)
+    return target
 
 
 def has_rainbow(server: Path) -> bool:

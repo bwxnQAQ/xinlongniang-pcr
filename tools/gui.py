@@ -519,6 +519,8 @@ class Server:
                     self._json(la.sim.info())
                 elif path == "/api/sim/release":
                     self._json(la.sim.release())
+                elif path == "/api/sim/import_info":
+                    self._json(la.sim.import_info())
                 elif path == "/api/update_info":
                     self._json(dict(outer.update_info))
                 elif path == "/api/state":
@@ -559,6 +561,10 @@ class Server:
                     ok, msg = la.sim.install_latest(sync=False)
                 elif path == "/api/sim/sync":
                     ok, msg = la.sim.install_latest(sync=True)
+                elif path == "/api/sim/import_open":
+                    ok, msg = la.sim.open_import()
+                elif path == "/api/sim/import":
+                    ok, msg = la.sim.import_local()
                 elif path == "/api/sim/restart":
                     ok, msg = la.sim.restart()
                 elif path == "/api/quit":

@@ -32,10 +32,26 @@ function dlgOpen(text, both){
 }
 const askBox = text => dlgOpen(text, true);
 const tellBox = text => dlgOpen(text, false);
+// 好几个选项的提示框：choices 从左到右排在「取消」后面，primary 是主按钮（默认第一个）。返回点的是第几个；取消、按 Esc 返回 -1
+function pickBox(text, choices, primary = 0){
+  return new Promise(res => {
+    if (DLG.done) dlgClose(false);
+    const row = $('dlgbtn'), keep = row.innerHTML;
+    const done = i => { row.innerHTML = keep; DLG.done = null; $('dlg').hidden = true; res(i); };
+    $('dlgmsg').textContent = String(text == null ? '' : text);
+    row.innerHTML = '<button class="ghost" data-i="-1">取消</button>' +
+      choices.map((c, i) => '<button class="' + (i === primary ? 'primary' : '') + '" data-i="' + i + '">' + esc(c) + '</button>').join('');
+    row.querySelectorAll('button').forEach(b => { b.onclick = () => done(Number(b.dataset.i)); });
+    DLG.done = v => done(v ? primary : -1);
+    $('dlg').hidden = false;
+    $('dlgmsg').scrollTop = 0;
+    setTimeout(() => { try { row.querySelector('button[data-i="' + primary + '"]').focus(); } catch (e) {} }, 0);
+  });
+}
 document.addEventListener('keydown', e => {
   if ($('dlg').hidden) return;
   if (e.key === 'Escape'){ e.preventDefault(); dlgClose(false); }
-  else if (e.key === 'Tab'){ e.preventDefault(); const a = $('dlgno'), b = $('dlgok'); (document.activeElement === b && a.style.display !== 'none' ? a : b).focus(); }
+  else if (e.key === 'Tab'){ const a = $('dlgno'), b = $('dlgok'); if (!a || !b) return; e.preventDefault(); (document.activeElement === b && a.style.display !== 'none' ? a : b).focus(); }
 }, true);
 
 // ---- 最上面那一栏：黎明界迷宫 ----
@@ -213,7 +229,7 @@ function simWhy(key){
 }
 function simStatus(b){            // 没有在跑的功能、模拟程序又没好的时候，最上面那一栏写什么
   if (!b || !b.blocked) return null;
-  if (b.job === 'download' || b.job === 'sync') return {cls: 'run', what: '正在下载模拟程序', doing: b.text + '，下完才能操作'};
+  if (b.job === 'download' || b.job === 'sync' || b.job === 'import') return {cls: 'run', what: b.job === 'import' ? '正在导入模拟程序' : '正在下载模拟程序', doing: b.text + '，弄完才能操作'};
   if (b.missing) return {cls: 'ask', what: '还没有模拟程序', doing: '先下载 PCRCalculator 的模拟程序才能用——点下面「模拟」那一行'};
   if (b.job === 'start' || b.state === '模拟正在准备')
     return {cls: 'run', what: '模拟正在准备', doing: 'PCRCalculator 在加载数据（' + (b.waited || 0) + ' 秒），好了以后热身，热完才能操作'};
@@ -322,7 +338,7 @@ function drawSimLine(b){
   const cls = b.job ? 'wait' : b.state === '在' ? 'ok' : b.state === '模拟正在准备' ? 'wait' : 'bad';     // 热身、下载时也是黄的：还没好
   $('simline').className = cls + (act ? ' act' : '');
   let t;
-  if (b.missing && !b.job) t = '没接模拟：还没有 PCRCalculator 的模拟程序——' + (dev ? '在「模拟和账号」里下载' : '点这里下载');
+  if (b.missing && !b.job) t = '没接模拟：还没有 PCRCalculator 的模拟程序——' + (dev ? '在「模拟和账号」里下载' : '点这里下载或本地导入');
   else if (b.state === '没接模拟' && !b.job) t = '没接模拟：' + (b.reason || b.text) + (act === 'restart' ? '——点这里重新启动' : '');
   else t = '模拟：' + b.text;
   if (b.newer && !b.missing && b.job !== 'sync') t += '（有新版 ' + b.latest + (b.auto === 'on' ? '，会自动同步' : act === 'sync' ? '，点这里同步' : '') + '）';
@@ -366,7 +382,7 @@ async function startupPopups(){
     return;
   }
   await until(() => simBrief && simBrief.checked && simBrief.auto !== 'pending', 120);
-  if (simBrief && simBrief.newer && simBrief.auto === 'ask' && !simBrief.missing && !(simBrief.job === 'download' || simBrief.job === 'sync')){
+  if (simBrief && simBrief.newer && simBrief.auto === 'ask' && !simBrief.missing && !(simBrief.job === 'download' || simBrief.job === 'sync' || simBrief.job === 'import')){
     await until(() => $('dlg').hidden, 600);
     await simDownload(true);
   }
@@ -399,7 +415,7 @@ async function loadSim(){
   if (u.newer) rows.push('<div class="warn">有新版 ' + esc(u.latest) + '（你现在是 ' + esc(u.have || '？') + '）<button onclick="simSync()">同步</button></div>');
   else if (u.error) rows.push('<div>新版：' + esc(u.error) + '</div>');
   else if (u.latest) rows.push('<div>新版：没有（GitHub 上最新是 ' + esc(u.latest) + '，' + esc(u.checked || '') + ' 查的）</div>');
-  if (!i.folder || (!i.installed && !i.own)) rows.push('<div><button class="primary" onclick="simDownload()">下载 PCRCalculator 的模拟程序</button></div>');
+  if (!i.folder || (!i.installed && !i.own)) rows.push('<div><button class="primary" onclick="simDownload()">下载 PCRCalculator 的模拟程序</button> <button onclick="simImport()">本地导入</button></div>');
   rows.push('<div class="keyrow"><input id="simfolder" placeholder="或者填你自己装好的 PCRCalculator 文件夹" value="' + esc(i.own ? i.folder : '') + '"><button onclick="simFolder()">用这个</button></div>');
   rows.push('<div><button onclick="simRestart()">重新启动模拟程序</button></div>');
   rows.push('<div>它自己下载的游戏数据和资源放在：' + esc(i.cache_dir) + '</div>');
@@ -410,12 +426,18 @@ async function loadSim(){
   rows.push('<div class="fine">战斗模拟由 PCRCalculator 提供（' + esc(i.source) + '，许可证 ' + esc(i.license_name) + '）。新龙娘pcr 只通过它的接口调用，不改它的程序。</div>');
   $('simbody').innerHTML = rows.join('');
 }
+// 要模拟程序（首次设置、同步到新版）：先选在线下载还是本地导入（2026-12-06 用户要的：连不上 GitHub、手里已经有包的可以本地导入）
 async function simDownload(sync){
   const r = await api('/api/sim/release');
-  if (!r.ok){ await tellBox((r.msg || '查不到发布页') + '\n\n连上网以后，点状态下面「模拟」那一行再试。'); return; }
   const have = (simBrief && simBrief.have) || '';
-  const text = (sync ? 'PCRCalculator 有新版本 ' + r.version + (have ? '（现在是 ' + have + '）' : '') + '。\n\n同步到新版：' : '首次设置：') +
-    '从 PCRCalculator 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB）\n' + r.url +
+  const head = sync ? 'PCRCalculator 有新版本' + (r.ok ? ' ' + r.version : '') + (have ? '（现在是 ' + have + '）' : '') + '。\n\n'
+                    : '首次设置：要先装好 PCRCalculator 的模拟程序（战斗都靠它算）。\n\n';
+  const pick = await pickBox(head + (r.ok ? '在线下载：从它在 GitHub 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB），下一步给你看许可证。'
+                                          : '现在连不上它在 GitHub 的发布页（' + (r.msg || '查不到') + '），在线下载用不了。') +
+    '\n\n本地导入：连不上 GitHub、或者已经用浏览器下好了它的压缩包，选这个，下一步告诉你怎么做。', r.ok ? ['在线下载', '本地导入'] : ['本地导入']);
+  if (pick < 0) return;
+  if (!r.ok || pick === 1) return simImport(sync);
+  const text = (sync ? '同步到新版：' : '首次设置：') + '从 PCRCalculator 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB）\n' + r.url +
     '\n\n只取出里面的 server 文件夹（模拟程序），原样使用，不改它。下好以后先体检，通过了才用' + (sync ? '；旧版留着，不通过就继续用旧版' : '') + '。' +
     '\n\n源码：' + r.source + '\n许可证：' + r.license_name + '\n' + r.license_url + (r.license ? '\n\n—— 许可证原文 ——\n' + r.license : '') +
     '\n\n同意许可证、开始下载吗？';
@@ -423,6 +445,32 @@ async function simDownload(sync){
   const x = await api(sync ? '/api/sim/sync' : '/api/sim/download', {});
   if (!x.ok && x.msg) await tellBox(x.msg);
   simRefresh();
+}
+// 本地导入：照着三步做——下载包、放进「导入」文件夹、点「开始导入」。打开文件夹以后这个框还在，放好了接着点
+async function simImport(sync){
+  let d;
+  try { d = await api('/api/sim/import_info'); } catch (e) { return; }
+  const steps = '本地导入 PCRCalculator 的模拟程序，照这三步做：\n\n' +
+    '① 下载压缩包：用浏览器打开\n' + d.page + '\n在最新版（标着 Latest）下面的 Assets 里，下载名字以「win-x64.zip」结尾的那个文件' +
+    (d.asset ? '（现在最新的是 ' + d.asset + (d.size_mb ? '，约 ' + d.size_mb + ' MB' : '') + '）' : '（一百多 MB）') +
+    '。已经下好了就跳过这一步。不要下「Source code」，那是源码，用不了。\n\n' +
+    '② 放进「导入」文件夹：点下面的「打开导入文件夹」，把这个压缩包放进去，不用解压（放解压出来的整个文件夹也行）。「导入」文件夹在：\n' + d.dir + '\n\n' +
+    '③ 点「开始导入」：只取出里面的 server 文件夹（模拟程序），原样使用，不改它；先试算一场确认能用，通过了才用' + (sync ? '，旧版留着' : '') + '。导入好以后这个压缩包可以删掉。\n\n' +
+    '许可证：' + d.license_name + '\n' + d.license_url + '\n点「开始导入」就是同意这个许可证。';
+  for (;;){
+    const now = await api('/api/sim/import_info');
+    const i = await pickBox(steps + (now.found ? '\n\n「导入」里已经有：' + now.found : '\n\n「导入」里现在还没有包。'), ['打开导入文件夹', '开始导入'], 1);
+    if (i < 0) return;
+    if (i === 0){
+      const o = await api('/api/sim/import_open', {});
+      if (o.msg) await tellBox(o.msg);
+      continue;
+    }
+    const x = await api('/api/sim/import', {});
+    if (!x.ok){ await tellBox(x.msg || '没导入成'); continue; }
+    simRefresh();
+    return;
+  }
 }
 function simSync(){ return simDownload(true); }
 async function simFolder(){ const r = await api('/api/sim/folder', {path: $('simfolder').value}); if (r.msg) await tellBox(r.msg); loadSim(); }
