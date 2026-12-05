@@ -35,6 +35,10 @@ class RunOptions:
     resume: bool = _opt(False, "接着打进行中的一局", "bool", remember=False)
     equip: bool = _opt(False, "编完队自动装备特别装备", "bool")
     recover: bool = _opt(False, "换日 / 掉线后自己走回迷宫", "bool")
+    ask_unknown: bool = _opt(False, "认不出的画面不自己点，等我手动点", "bool", group=PICK,
+                             note="不勾（默认）：一局里面碰到没见过的画面，先照通用办法点过去——不认识的对话框等 6 秒、整页的等 8 秒，"
+                                  "只点「跳过」「关闭」「下一步」、只有一个「确认」的提示框，或者右上角空白处；写着宝石、购买、撤退、强化这类字的一概不点，"
+                                  "战斗里不碰，每一下都存截图；还过不去再停下请你手动点。勾上 = 照以前那样，认不出就停下请你手动点")
     high_star: bool = _opt(False, "选遗物奖励只选高星", "bool", group=PICK,
                            note="遗物三选一只在星数最高的几件里挑（挑哪件还是判断模块定）：高星的拿走了，商店更新出来的低星遗物更多，买起来更划算")
     perf: str = _opt(PF.DEFAULT, "性能档位", "choice", choices=PF.LEVELS, group=PERF, extra={"equiv": dict(PF.EQUIV)},

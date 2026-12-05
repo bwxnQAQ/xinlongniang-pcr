@@ -78,6 +78,7 @@ class Runner:
         self.hands_poll = 0.5
         self.settled: str | None = None              # 流程刚自己等过这个页面稳定（见 observe）：下一次看到它不用再多看一眼
         self.hand_asks: list[float] = []             # 认不出画面、请你手动点过去的那几次：每次等了多少秒（流程靠它知道“画面被你动过”）
+        self.last_page, self.known_at = "", 0.0      # 最后认出的页面、什么时候认出的（认不出的画面照通用办法点之前看：还在不在战斗里、点了以后有没有认出过页面）
         self.press_held: list[float] = []            # 每一下实际按了多久（毫秒）：运行结束时报「抬手晚了」几次（查点击被当成长按用）
         self.press_pinned = 0                        # 其中按下到抬手整段拿着 GIL 点的几下（ops/pinned.py）
         self.on_ask: Callable[[str], None] | None = None     # 请你来点的那一刻叫一声（右下角通知）；没挂就只写在记录里
@@ -204,6 +205,7 @@ class Runner:
                 prev = None
             else:
                 unknown_since = None
+                self.last_page, self.known_at = s.page, now
                 ok = False
                 if settled == s.page:                # 调用方刚说过“这个页面我已经等它稳了”：这一眼就算数
                     self.log.event("see", page=s.page, name=s.res.name, page_kind=s.res.kind, score=round(s.res.score, 3), fast=True)

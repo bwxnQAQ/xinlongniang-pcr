@@ -9,7 +9,12 @@
 - 进游戏路上的登录奖励、公告：点「跳过」/「关闭」，或者点一下画面中间翻过去；
 - 看到最下面那排导航：点「冒险」（之后的「冒险」页、迷宫首页是工具本来就认识的页面，走原来的路）。
 画面上出现 密码 / 验证码 / 实名 / 支付 / 充值 这些字：马上停，交给人（不替你登录、不过验证、不碰付费）。
-对不上上面任何一条的画面：照旧等一会儿就停。每一下都存截图、记日志，次数有上限。
+
+一局里面认不出的画面（2026-12-06 用户要的；选项「认不出的画面不自己点，等我手动点」默认不勾，就是照下面这样做）：
+- 不认识的对话框：等 6 秒，有「关闭」点关闭、有「跳过」点跳过；只有一个「确认」、没有「取消」的提示框点那个确认。
+- 整页认不出来：等 8 秒，只点「跳过」「关闭」「下一步」，都没有就点右上角空白处；两次认出页面之间最多点两下，一次运行最多十下。
+- 上面写着要花东西、撤退、拆装备、设定这类字的一概不点；像在等你做决定的（「选择」「确认」…）不点空白处；战斗里不碰。
+对不上上面任何一条的画面：照旧等一会儿就停（请你手动点）。每一下都存截图、记日志，次数有上限。
 """
 from __future__ import annotations
 
@@ -51,6 +56,20 @@ WAIT_TIMEOUT = 600.0                            # 走回来的路上，加载 / 
 NET_MAX, NET_WINDOW = 6, 180.0                  # 连接出错的弹窗这么多秒里出了这么多次：网络多半真有问题，停下
 RELAUNCH_MAX = 2                                # 一次运行里最多替你重新启动游戏几次（闪退、卡死）
 GENERIC_AFTER, GENERIC_MAX = 6.0, 6             # 一局里面遇到不认识的对话框：停了这么久才动手；一次运行最多这么多个
+# 一局里面整页认不出来（不是对话框）的通用办法（2026-12-06 00:34 用户要的：没见过的画面别卡住）。
+# 先等它稳下来，只找「跳过」「关闭」「下一步」；找不到就点右上角空白处（「角色登场画面」就是点这里翻过去的）。
+# 画面上有要花东西、撤退、拆装备这类字一概不点；像是在等你做决定的（有「选择」「确认」…）不点空白处。战斗画面不碰。
+SCREEN_AFTER = 8.0                              # 整页连着认不出这么久才动手（过场、动画多半几秒就完）
+SCREEN_STEPS = 2                                # 两次认出页面之间最多照通用办法点这么多下，还过不去就照旧请你手动点
+SCREEN_MAX = 10                                 # 一次运行最多照通用办法点这么多下（整页的）
+SCREEN_TAPS = ("跳过", "SKIP", "关闭", "下一步")
+SCREEN_SPOT: NBox = (1120.0, 84.0, 110.0, 44.0)  # 右上角空白处（和 layout 的 splash.any 同一块）
+NO_SCREEN = PAY_WORDS + ("撤退", "放弃", "报酬", "通行证", "门票", "分解", "强化", "解锁", "装备", "卸下", "保护", "扫荡", "收取",
+                         "出售", "删除", "重置", "设定", "设置", "菜单", "退出", "结算", "登录", "账号")
+NO_POKE_SCREEN = ("选择", "选项", "确认", "确定", "取消", "挑战", "出发", "更新", "领取")
+CALM_WORDS = ("强化型", "（强化）", "(强化)")      # 职能「强化型」、遗物系列「强化」：是名字，不是「强化」按钮
+IN_RUN = ("close", "skip", "info", "relic_result", "battle_resume", "screen_tap", "screen_poke")   # 「换日 / 掉线后走回迷宫」没开时也做的几样
+BATTLE_PAGES = ("battle",)                      # 最后认出的页面是这些：还在战斗里，整页的通用办法不动手（战斗中只点全 SET 和四倍速）
 FG_AFTER, FG_GAP = 8.0, 10.0                    # 画面连着这么久认不出才去问系统“游戏还在不在前台”；两次询问至少隔这么久
 ACT_GAP = 2.5                                   # 认不出的画面至少等这么久再动手（弹窗有弹出动画，加载有一闪而过的画面）
 
@@ -114,10 +133,33 @@ def _find(texts: list[tuple[str, tuple[int, int, int, int]]], words: tuple[str, 
     return None
 
 
+def calm_text(faint: str) -> str:
+    """查 NO_SCREEN 用的全文：去掉只是名字的「强化型」「（强化）」。"""
+    for w in CALM_WORDS:
+        faint = faint.replace(w, "")
+    return faint
+
+
+def screen_act(texts: list[tuple[str, tuple[int, int, int, int]]], faint: str) -> Act | None:
+    """一局里面整页认不出来（不是对话框）：照通用办法点哪里；不该点返回 None（照旧请你手动点）。"""
+    calm = calm_text(faint)
+    if any(w in calm for w in NO_SCREEN):
+        return None
+    for w in SCREEN_TAPS:
+        b = _find(texts, (w,))
+        if b is not None:
+            return Act("screen_tap", f"{w}（认不出的画面，照通用办法）", _pad(b))
+    if any(w in calm for w in NO_POKE_SCREEN):
+        return None
+    return Act("screen_poke", "点一下右上角空白处（认不出的画面，照通用办法翻过去）", SCREEN_SPOT)
+
+
 def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bool, recovering: bool,
-           poke_ok: bool, generic_ok: bool = False, bar_y: float | None = None) -> Act | Block | None:
+           poke_ok: bool, generic_ok: bool = False, bar_y: float | None = None, screen_ok: bool = False,
+           title_ok: bool = True) -> Act | Block | None:
     """看着读到的字决定点哪里。items = 文字识别的结果（1280×720 坐标）；dialog = 画面上有蓝色标题栏的对话框；
     recovering = 正在从游戏外面往迷宫走；poke_ok = 现在可以“点一下画面中间”；bar_y = 最上面那个对话框标题栏的 y。拿不准返回 None。
+    screen_ok = 一局里面整页认不出来，可以照通用办法动手（见 screen_act）；title_ok = 认标题画面（「走回迷宫」没开时不认，免得当成要走回去）。
 
     对话框一个压一个的时候（比如在「公会选择确认」上点「出发」弹出“连接出错”），底下那个对话框的字照样读得到——
     它写着“将消耗 1 张迷宫通行证”，它的「取消」按钮也还看得见。所以给了 bar_y 就只看最上面这个对话框自己的范围：
@@ -184,13 +226,13 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
             if b is not None:
                 return Act("skip", "跳过", _pad(b))
             b = _find(texts, OKAY)
-            if b is not None and _find(texts, ("取消", "否", "不了", "返回")) is None:
+            if b is not None and _find(texts, ("取消", "否", "不了", "返回")) is None and (recovering or not any(w in calm_text(faint) for w in NO_SCREEN)):
                 return Act("info", "确认（只有这一个按钮的提示框）", _pad(b))
         return None
-    if any(c in joined.upper() for c in TITLE_CUES):
+    if title_ok and any(c in joined.upper() for c in TITLE_CUES):
         return Act("title", "点一下画面中间（标题画面，进游戏）", CENTER)
     if not recovering:
-        return None
+        return screen_act(texts, faint) if screen_ok else None
     if "下载" in joined and any(w in joined.upper() for w in ("%", "MB", "下载中", "正在下载")):
         return Act("wait", "正在下载数据，等它下完", CENTER)       # 不点，只是告诉外面“这不是卡住了”
     b = _find(texts, ("跳过", "SKIP"))
@@ -244,9 +286,12 @@ class Recovery:
     """挂在 Runner 上：认不出的画面先交给它看一眼，它能处理就点一下，不能处理就让 Runner 照旧等到超时停下。
     读不了字的时候（read_screen 返回 None）什么都不点：正在往回走就停下说明，平时就当没有这个功能。"""
 
-    def __init__(self, runner: Any, on: bool = True, relaunch: bool = True):
+    def __init__(self, runner: Any, on: bool = True, relaunch: bool = True, generic: bool = False):
         self.r = runner
-        self.on = bool(on)
+        self.on = bool(on)                          # 「换日 / 掉线后自己走回迷宫」
+        self.generic_on = bool(generic)             # 照通用办法处理一局里面不认识的对话框、整页画面（选项「认不出的画面不自己点」没勾）
+        self.screen_acts = 0                        # 一次运行里整页照通用办法点了几下
+        self.streak, self.streak_t = 0, 0.0         # 上一次认出页面以后点了几下、最后一下是什么时候
         self.relaunch_on = bool(relaunch)           # 游戏闪退 / 卡死时要不要替你重新启动它
         self.relaunches = 0
         self.last_fg = 0.0
@@ -289,11 +334,13 @@ class Recovery:
     def try_fix(self, seen: Any, waited: float) -> bool:
         """seen = 认不出的那张画面；waited = 已经连续认不出多少秒。点了一下返回 True。"""
         from longniang_pcr.ops.runner import Halt
-        if not self.on or waited < ACT_GAP:
+        if not (self.on or self.generic_on) or waited < ACT_GAP:
             return False
         now = time.time()
         if now - self.last_act < ACT_GAP:
             return False
+        if float(getattr(self.r, "known_at", 0.0) or 0.0) > self.streak_t:
+            self.streak = 0                          # 上一下之后认出过页面：重新数
         dialog = seen.res.bar_y is not None
         items = read_screen(seen.img)
         if items is None:                            # 看不见字：不点。正在往回走的话连着几次都看不见就停下说明
@@ -307,8 +354,15 @@ class Recovery:
         self.blind = 0
         gap = POKE_GAPS[min(self.pokes, len(POKE_GAPS) - 1)]
         poke_ok = self.recovering and self.pokes < MAX_POKES and now - self.last_poke >= gap and waited >= min(gap, 3.0)
-        generic_ok = dialog and waited >= GENERIC_AFTER and self.generic < GENERIC_MAX
-        act = decide(items, dialog, self.recovering, poke_ok, generic_ok, bar_y=seen.res.bar_y if dialog else None)
+        generic_ok = self.generic_on and dialog and waited >= GENERIC_AFTER and self.generic < GENERIC_MAX
+        screen_ok = (self.generic_on and not dialog and not self.recovering and waited >= SCREEN_AFTER and self.screen_acts < SCREEN_MAX
+                     and self.streak < SCREEN_STEPS and getattr(self.r, "last_page", "") not in BATTLE_PAGES)
+        act = decide(items, dialog, self.recovering, poke_ok, generic_ok, bar_y=seen.res.bar_y if dialog else None,
+                     screen_ok=screen_ok, title_ok=self.on)
+        if isinstance(act, Act) and not self.on and act.kind not in IN_RUN:
+            act = None                               # 「走回迷宫」没开：换日、掉线、标题画面这类照旧等着请你来
+        if isinstance(act, Act) and act.kind in ("screen_tap", "screen_poke") and not self._game_in_front():
+            act = None                               # 游戏不在最前面（闪退到桌面了）：桌面上不能照通用办法乱点
         if isinstance(act, Act) and act.kind in ("nav", "lab"):
             self.nav_streak += 1                     # 连着点「冒险」/「黎明界迷宫」都没走掉：上面多半盖着没有「关闭」的东西（登录奖励之类），改成点一下把它翻过去
             if self.nav_streak > 2 and poke_ok and not any(w in guard_text(items) for w in NO_POKE):
@@ -353,9 +407,18 @@ class Recovery:
             self.generic += 1
             shot = self.r.log.shot(seen.img, "unknown_dialog", png=True)      # 留一张原图：以后照着它把这个弹窗正式认下来
             self.r.log.say(f"      出来一个不认识的对话框（读到的字：{'、'.join(texts[:8])}）：{act.label}。截图存了（{shot}），这是这次运行里的第 {self.generic} 个。")
+        if act.kind in ("screen_tap", "screen_poke"):
+            self.screen_acts += 1
+            self.streak += 1
+            shot = self.r.log.shot(seen.img, "unknown_screen", png=True)      # 留一张原图：以后照着它把这个画面正式认下来
+            what = "点了「" + act.label.split("（")[0] + "」" if act.kind == "screen_tap" else "点了右上角空白处"
+            self.r.log.say(f"      认不出的画面，连着 {waited:.0f} 秒没变（读到的字：{'、'.join(texts[:8]) or '一个字都没有'}）：照通用办法{what}。"
+                           f"截图存了（{shot}），这是这次运行里的第 {self.screen_acts} 下。")
         self.r.log.event("afk", what=act.kind, label=act.label, dialog=dialog, texts=texts, waited=round(waited, 1))
         res = self.r.tap(seen, act.box, act.label)
         self.last_act = time.time()
+        if act.kind in ("screen_tap", "screen_poke"):
+            self.streak_t = self.last_act
         if res == "tapped":
             if act.kind not in ("relic_result", "battle_resume"):       # 一局里的正常画面，不算「替你点的」次数
                 self.acts += 1
@@ -419,6 +482,18 @@ class Recovery:
         self.begin(why)
         self.last_act = time.time()
         return True
+
+    def _game_in_front(self) -> bool:
+        """游戏是不是在最前面。问不了（设备没有这个接口、这一下没问成）就当在。"""
+        dev = self.r.dev
+        if not hasattr(dev, "foreground"):
+            return True
+        try:
+            fg = dev.foreground()
+        except Exception:  # noqa: BLE001
+            return True
+        game = getattr(getattr(dev, "target", None), "game", None)
+        return not fg or not game or fg == game
 
     def _crashed(self, seen: Any, waited: float) -> bool:
         """画面一直认不出、别的规则也对不上：问一下系统游戏还在不在最前面。不在（闪退了，或者被别的应用盖住）就重新启动它。"""

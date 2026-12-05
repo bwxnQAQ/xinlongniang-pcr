@@ -31,7 +31,8 @@ MAX_SCROLLS = 80            # 一次编队里名单一共最多翻这么多次
 MAX_TAB_TAPS = 30
 MAX_CLEARS = 8
 MAX_SEEK = 14               # 为了找一张卡最多翻这么多次
-CHECK_WAITS = 3             # 点了卡以后对勾要半秒左右才变：最多等这么多轮，再补点一次，还不变才停
+CHECK_WAITS = 3             # 点了卡以后对勾要半秒左右才变：认得出那张卡、对勾却没变，最多等这么多眼，再补点一次，还不变才停
+GLOW_LOOKS = 8              # 点完卡那张卡上闪一圈光、认不出来：名单没动过就原地等，最多等这么多眼（慢电脑上闪得久）
 SORT_TAPS = 3
 IME_TAPS = 2
 EMPTY_WAITS = 3
@@ -51,7 +52,10 @@ class Edit:
     busy: set[int] = field(default_factory=set)          # 已经编进别的队伍的卡
     queue: list[tuple[str, int]] = field(default_factory=list)   # 还要点的：("add" / "drop", cid)
     pending: tuple[str, int] | None = None       # 刚点了一下，等对勾变
-    tries: int = 0
+    tries: int = 0                               # 点完（补点完）以后看了几眼
+    same: int = 0                                # 其中认得出那张卡、对勾没变的眼数
+    retapped: bool = False                       # 这一下已经补点过了
+    tap_at: tuple[int, int] = (0, 0)             # 点的时候名单翻过几次、页签点过几次：之后变了 = 名单动过
     tab_taps: int = 0
     clears: int = 0
     scroll: int = 0                              # 现在这个页签往下翻了几次
@@ -464,34 +468,46 @@ def _seek(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit, cid: int) -> bool:
 
 
 def _check_pending(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
-    """刚点的那张卡对勾变了没有。变了返回 True；还在等返回 False（卡不在屏幕上先翻回它那一行；对勾没变补点一次，都不行才停）。"""
+    """刚点的那一下成了没有。成了返回 True；还在等返回 False。
+    - 认得出那张卡：看它的对勾。几眼不变补点一次，补点完还不变才停。
+    - 认不出那张卡、但下面「当前的成员」那一栏多了（下场是少了）一个人：也算成了。成员栏和我们记的人数对着数，不用点之前那一眼。
+      认得出那张卡的时候只看对勾：卡上没变、成员栏却变了，说明点到了别的卡，不能算成。
+    - 认不出那张卡：刚点完卡上闪一圈光，盖住头像，慢电脑上闪得久。名单点完以后没翻过，卡就还在原处：原地等，不去翻名单
+      （2026-12-05 玩家那台：闪光第三眼还没完，旧的做法去「名单往上翻」，把卡翻出了屏幕，再看一眼没找到就停了，
+      停的理由还写成「对勾一直没有变化」）。名单翻过了才按它在第几行翻回去找。"""
     act, cid = ed.pending
+    want = act == "add"
     tab, _k = _place(ed, cid)
     if ts.tab != tab:
         _tap_tab(ctx, seen, ed, tab)
         return False
     card = _visible(ts, cid)
-    if card is not None and card.selected == (act == "add"):
-        ed.pending, ed.tries, ed.changed = None, 0, True
-        (ed.selected.add if act == "add" else ed.selected.discard)(cid)
+    members = sum(1 for m in ts.members if m is not None)
+    if card.selected == want if card is not None else members == len(ed.selected - ed.busy) + (1 if want else -1):
+        ed.pending, ed.tries, ed.same, ed.changed = None, 0, 0, True
+        (ed.selected.add if want else ed.selected.discard)(cid)
         return True
     ed.tries += 1
-    if ed.tries <= CHECK_WAITS:
-        if card is None and ed.tries < CHECK_WAITS:
-            # 刚点完，游戏在那张卡上放一圈闪光（一秒上下），盖住了头像和图标，这时认不出是正常的：等一下再看，
-            # 还认不出才去翻找（2026-12-04 21:18、22:26 两局：点完 0.74 秒看了一眼没认出，马上停了）
+    if card is None:
+        if (ed.scrolls, ed.tab_taps) != ed.tap_at:   # 点完以后名单翻过：卡不一定还在屏幕上，翻回它那一行找（翻找有自己的上限）
+            if not _seek(ctx, seen, ts, ed, cid):
+                halt(ctx, seen, "team_card_lost", "刚点的那张卡在名单上找不到了，停下")
+            return False
+        if ed.tries <= GLOW_LOOKS:
             ctx.r.pause(0.5)
             return False
-        if card is None and not _seek(ctx, seen, ts, ed, cid):
-            halt(ctx, seen, "team_card_lost", "刚点的那张卡在名单上找不到了，停下")
+        halt(ctx, seen, "team_card_hidden", f"刚点的那张卡等了 {GLOW_LOOKS} 眼还认不出来，下面「当前的成员」那一栏也没变，停下")
+    ed.same += 1
+    if ed.same <= CHECK_WAITS:
         ctx.r.pause(0.4)
         return False
-    if ed.tries == CHECK_WAITS + 1 and card is not None:
-        ctx.r.tap(seen, card.tap_box, f"再点一次（刚才那一下{'没上场' if act == 'add' else '没下场'}）", card=True)
+    if not ed.retapped:
+        ed.retapped, ed.tries, ed.same, ed.tap_at = True, 0, 0, (ed.scrolls, ed.tab_taps)
+        ctx.r.tap(seen, card.tap_box, f"再点一次（刚才那一下{'没上场' if want else '没下场'}）", card=True)
         ctx.log.event("team_retap", act=act, unit=next(u for _t, _k, c, u in ed.pool if c == cid))
         ctx.r.pause(BEAT)
         return False
-    halt(ctx, seen, "team_tap_no_effect", "点了名单里的角色，对勾一直没有变化，停下")
+    halt(ctx, seen, "team_tap_no_effect", "点了名单里的角色，对勾一直没有变化（补点过一次），停下")
     return False
 
 
@@ -521,7 +537,7 @@ def _apply(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
     first = act == "add" and ed.added == 0       # 上场要「想一想」的只有这一队的第一个人，后面几个是接着点
     if ctx.r.tap(seen, card.tap_box, f"{'上场' if act == 'add' else '下场'}：{ctx.eyes.names.name(unit)}", think=first, card=True) != "changed":
         ed.queue.pop(0)
-        ed.pending, ed.tries = (act, cid), 0
+        ed.pending, ed.tries, ed.same, ed.retapped, ed.tap_at = (act, cid), 0, 0, False, (ed.scrolls, ed.tab_taps)
         ed.added += act == "add"
     ctx.r.pause(BEAT)
     return False

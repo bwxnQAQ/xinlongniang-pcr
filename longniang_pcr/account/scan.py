@@ -404,7 +404,7 @@ class Scan:
                 eq = "".join("·" if e is None else str(e) for e in s.equip) if s.equip else "？"
                 sk = "/".join(str(s.skills.get(k, "？")) for k in ("UB", "技能1", "技能2", "EX"))
                 tail = "" if not s.missed else "　（页签沿用上一次读的）" if old is not None else f"　（没读成：{'、'.join(s.missed)}）"
-                ue = f"{q(s.ue1)}" + ("" if s.ue2 is None else f"+{'无' if s.ue2 < 0 else s.ue2}")
+                ue = "没装" if s.ue1 == 0 else f"{q(s.ue1)}" + ("" if s.ue2 is None else f"+{'无' if s.ue2 < 0 else s.ue2}")
                 more = f"　★{q(s.rarity)}　专武 {ue}　技能 {sk}　装备 {eq}{tail}"
             self.log.say(f"  [{n:3d}] {name}　等级 {s.level or '？'}　品级 {s.rank or '？'}　好感 {'？' if s.love is None else s.love}{more}")
             unread_run = 0

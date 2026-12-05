@@ -122,7 +122,7 @@ class Pages:
             if tab == "star":
                 out.update(R.star_tab(items), stars=R.count_big_stars(norm))
             elif tab == "ue":
-                out["ue"] = R.ue_tab(items)
+                out["ue"] = R.ue_tab(items, norm)         # 等级没读出来时看图标：灰的 = 没装专武
                 out["ue2"] = R.ue2_level(norm, items)
             elif tab == "equip":
                 out["equip"] = R.equip_slots(norm)

@@ -293,7 +293,8 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         runner.on_ask = lambda text: NT.toast("新龙娘pcr · 等你点一下", text)
     recover_on = bool(opts.recover)
     blind = recover_on and not ocr.available()   # 读字的组件不在：看不见「密码 / 验证码 / 支付」这些字，就不许它往回走
-    recovery = AFK.Recovery(runner, on=recover_on and not blind, relaunch=bool(cfg["maze"].get("relaunch", True)))
+    recovery = AFK.Recovery(runner, on=recover_on and not blind, relaunch=bool(cfg["maze"].get("relaunch", True)),
+                            generic=not opts.ask_unknown and ocr.available())   # 看不见字就不照通用办法点（「宝石」「撤退」这些字全靠读字）
     runner.recovery = recovery
     runner.helper = dev_helper(runner, cfg, log)
     hd = cfg.get("hands") if isinstance(cfg.get("hands"), dict) else {}
@@ -309,6 +310,10 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
                          else "! 读字的组件没装好，看不出画面上写的是什么，所以遇到换日、掉线会停下" if blind
                          else "没勾「换日 / 掉线后自己走回迷宫」，遇到这类画面会停下")
             + ("；运行期间不让电脑自己睡眠（屏幕可以关）。" if awake else "。"))
+    log.say("  认不出的画面：" + ("先照通用办法点过去（只点「跳过」「关闭」「下一步」、只有一个「确认」的提示框和右上角空白处；"
+                                 "写着宝石、购买、撤退、强化这类字的不点，战斗里不碰），还过不去再请你手动点" if recovery.generic_on
+                                 else "! 读字的组件没装好，不照通用办法点，认不出就请你手动点" if not opts.ask_unknown
+                                 else "勾了「认不出的画面不自己点，等我手动点」，认不出就请你手动点"))
 
     cfg.setdefault("judge", {})["seconds"] = {**(cfg["judge"].get("seconds") or {}), **opts.judge_seconds()}   # 界面上的判断时间优先
     level = PF.level_of(opts.perf)
@@ -407,6 +412,9 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
             log.event("judge_summary", battles=len(judge_times), over=len(over), longest=max(j["seconds"] for j in judge_times))
         if recovery.log:
             log.say(f"  这一次运行里从游戏外面走回迷宫 {len(recovery.log)} 次：{'；'.join(recovery.log)}。")
+        if recovery.generic or recovery.screen_acts:
+            log.say(f"  这一次运行里照通用办法处理了 {recovery.generic} 个不认识的对话框、在认不出的画面上点了 {recovery.screen_acts} 下"
+                    f"（截图名字带 unknown_dialog / unknown_screen，发排查包时一起带上，我照着把这些画面正式认下来）。")
         watcher.close()
         dev.close()
     log.say(f"  记录和截图在：{log.dir}")
