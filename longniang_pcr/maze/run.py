@@ -26,6 +26,7 @@ from longniang_pcr.ops.device.device import Device, DeviceError
 from longniang_pcr.ops.faces import FaceBook
 from longniang_pcr.ops.human import LATE_MS, Human, HumanParams
 from longniang_pcr.ops import perf as PF
+from longniang_pcr.account import profiles
 from longniang_pcr.account.store import Account
 from longniang_pcr.judge import Judge, JudgeDown
 from longniang_pcr.sim.simulator import SimDown, Simulator, cn_time_text
@@ -41,24 +42,27 @@ from longniang_pcr.maze import exset as EXS
 from longniang_pcr.maze.session import Outcome, Session, summary_lines
 
 TITLE = "新龙娘pcr · 黎明界迷宫"
-ACCOUNT = "data/account.json"
 FLOWS = (depart, map, status, team, battle, reward, event, shop, finish)
 TILES = 31                  # 一整局的格子数（五个区域，最后一格是最终首领）
 
 
 def load_account(log: RunLog) -> Account | None:
-    """账号数据（扫描角色和练度写的）。没有、读不了都返回 None，并说清楚。"""
-    path = paths.PROJECT_ROOT / ACCOUNT
+    """账号数据（扫描角色和练度写的；有好几个练度时是开始时选的那一份）。没有、读不了都返回 None，并说清楚。"""
+    path = profiles.active_path()
+    who = profiles.label()
+    if who:
+        log.say(f"  这一次用{who}的账号数据（{path.name}）。")
     try:
         acc = Account.load(path)
     except FileNotFoundError:
-        log.say("  × 还没有账号数据（data/account.json）。先跑一次「扫描角色和练度」：模拟要知道账号里有哪些角色、练到什么程度。")
+        log.say(f"  × {who or ''}还没有账号数据（data/{path.name}）。先在「扫描角色和练度」那一栏点「完整扫描」："
+                "模拟要知道账号里有哪些角色、练到什么程度。")
         return None
     except (OSError, ValueError, KeyError, TypeError) as e:
-        log.say(f"  × 账号数据读不了（{type(e).__name__}: {e}）。重新跑一次「扫描角色和练度」。")
+        log.say(f"  × 账号数据读不了（{type(e).__name__}: {e}）。在「扫描角色和练度」那一栏重新点「完整扫描」。")
         return None
     if not acc.units:
-        log.say("  × 账号数据里一个角色都没有。重新跑一次「扫描角色和练度」。")
+        log.say("  × 账号数据里一个角色都没有。在「扫描角色和练度」那一栏重新点「完整扫描」。")
         return None
     return acc
 

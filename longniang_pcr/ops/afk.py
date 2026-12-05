@@ -7,6 +7,7 @@
 - 「日期变更」、连接出错这类系统弹窗：点「确认」/「重试」；
 - 标题画面：点一下画面中间进游戏；
 - 进游戏路上的登录奖励、公告：点「跳过」/「关闭」，或者点一下画面中间翻过去；
+- 问要不要「前往…」的提示（换日后主页上的「生日剧情解锁」：取消 / 前往剧情）：点「取消」，哪儿都不去（「今后不再显示」那个勾不碰）；
 - 看到最下面那排导航：点「冒险」（之后的「冒险」页、迷宫首页是工具本来就认识的页面，走原来的路）。
 画面上出现 密码 / 验证码 / 实名 / 支付 / 充值 这些字：马上停，交给人（不替你登录、不过验证、不碰付费）。
 
@@ -68,7 +69,7 @@ NO_SCREEN = PAY_WORDS + ("撤退", "放弃", "报酬", "通行证", "门票", "�
                          "出售", "删除", "重置", "设定", "设置", "菜单", "退出", "结算", "登录", "账号")
 NO_POKE_SCREEN = ("选择", "选项", "确认", "确定", "取消", "挑战", "出发", "更新", "领取")
 CALM_WORDS = ("强化型", "（强化）", "(强化)")      # 职能「强化型」、遗物系列「强化」：是名字，不是「强化」按钮
-IN_RUN = ("close", "skip", "info", "relic_result", "battle_resume", "screen_tap", "screen_poke")   # 「换日 / 掉线后走回迷宫」没开时也做的几样
+IN_RUN = ("close", "skip", "info", "goaway", "relic_result", "battle_resume", "screen_tap", "screen_poke")   # 「换日 / 掉线后走回迷宫」没开时也做的几样
 BATTLE_PAGES = ("battle",)                      # 最后认出的页面是这些：还在战斗里，整页的通用办法不动手（战斗中只点全 SET 和四倍速）
 FG_AFTER, FG_GAP = 8.0, 10.0                    # 画面连着这么久认不出才去问系统“游戏还在不在前台”；两次询问至少隔这么久
 ACT_GAP = 2.5                                   # 认不出的画面至少等这么久再动手（弹窗有弹出动画，加载有一闪而过的画面）
@@ -76,7 +77,7 @@ ACT_GAP = 2.5                                   # 认不出的画面至少等这
 
 @dataclass
 class Act:
-    kind: str                                   # daychange / retry / neterr / download / resume / title / skip / close / info / cancel / nav / lab / poke / wait（不点，只是等）
+    kind: str                                   # daychange / retry / neterr / download / resume / title / skip / close / info / cancel / goaway / nav / lab / poke / wait（不点，只是等）
     label: str
     box: NBox
 
@@ -138,6 +139,18 @@ def calm_text(faint: str) -> str:
     for w in CALM_WORDS:
         faint = faint.replace(w, "")
     return faint
+
+
+def go_away(texts: list[tuple[str, tuple[int, int, int, int]]], joined: str) -> Act | None:
+    """问要不要「前往…」（前往剧情、前往活动……）、另一个按钮是「取消」的提示：点「取消」，哪儿都不去。
+    2026-12-06 用户截图：换日以后回到主页，弹「生日剧情解锁」（新的生日剧情已解锁……；取消 / 前往剧情），走回迷宫的路上卡在这里。
+    「今后不再显示该信息」那个勾不碰（那是改游戏设定）。要花东西的（前往购买……）在前面就按付费确认处理了，到不了这里。"""
+    go = next((t for t, _b in texts if t.startswith("前往")), None)
+    b = _find(texts, ("取消",)) if go is not None else None
+    if b is None:
+        return None
+    what = "剧情解锁的提示（换日后的「生日剧情解锁」这类）" if "剧情" in joined and "解锁" in joined else f"问要不要「{go}」的提示"
+    return Act("goaway", f"取消（{what}：哪儿都不去，只关掉）", _pad(b))
 
 
 def screen_act(texts: list[tuple[str, tuple[int, int, int, int]]], faint: str) -> Act | None:
@@ -216,9 +229,13 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
             if b is not None:
                 turned = "败北" in joined and "胜利" in joined
                 return Act("relic_result", "关闭（「遗物效果结果」：" + ("这一场的败北被迷宫遗物改成了胜利" if turned else "迷宫遗物生效的提示") + "）", _pad(b))
-        # 不认识的对话框（计划里定的：公告、推销这类“只关不点”）：有「关闭」就关掉；只有一个「确认」、没有「取消」的提示框，点那个唯一的按钮。
-        # 往回走的路上马上处理；平时（一局里面）要等它稳稳地停了一会儿才动（generic_ok），次数有上限，每次都存原图
+        # 不认识的对话框（计划里定的：公告、推销这类“只关不点”）：有「关闭」就关掉；只有一个「确认」、没有「取消」的提示框，点那个唯一的按钮；
+        # 问要不要「前往…」的（生日剧情解锁这类）点「取消」。往回走的路上马上处理；平时（一局里面）要等它稳稳地停了一会儿才动（generic_ok），
+        # 次数有上限，每次都存原图
         if recovering or generic_ok:
+            act = go_away(texts, joined)
+            if act is not None:
+                return act
             b = _find(texts, ("关闭",))
             if b is not None:
                 return Act("close", "关闭（不认识的弹窗，只关不点）", _pad(b))
@@ -241,6 +258,9 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
     b = _find(texts, ("关闭",))
     if b is not None:                                # 先关弹窗再点导航：主页 / 冒险页自己没有「关闭」，看得见它就说明上面盖着东西，导航点了也没用
         return Act("close", "关闭（回迷宫路上的公告）", _pad(b))
+    act = go_away(texts, joined)                     # 盖在主页上的「生日剧情解锁」这类提示（对话框的标题栏没认出来时也照样认）
+    if act is not None:
+        return act
     if looks_like_adventure(joined):                 # 冒险页整页没认出来（比如活动换了，入口上的角标变了）：照着字找「黎明界迷宫」那块入口
         lab = _find([(t, b) for t, b in texts if b[1] + b[3] / 2.0 < NAV_Y], ("黎明界迷宫",), min_y=LAB_Y, exact=True)
         if lab is not None:
@@ -403,7 +423,7 @@ class Recovery:
             self.r.log.say(f"      {act.label.replace('关闭（', '', 1).rstrip('）')}。")
         if act.kind == "battle_resume":
             self.r.log.say("      战斗暂停了（游戏弹出了「主菜单」）：点「返回」接着打。")
-        if act.kind in ("close", "skip", "info") and not self.recovering:
+        if act.kind in ("close", "skip", "info", "goaway") and not self.recovering:
             self.generic += 1
             shot = self.r.log.shot(seen.img, "unknown_dialog", png=True)      # 留一张原图：以后照着它把这个弹窗正式认下来
             self.r.log.say(f"      出来一个不认识的对话框（读到的字：{'、'.join(texts[:8])}）：{act.label}。截图存了（{shot}），这是这次运行里的第 {self.generic} 个。")

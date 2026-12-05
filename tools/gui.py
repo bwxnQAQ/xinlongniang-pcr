@@ -37,6 +37,8 @@ from longniang_pcr.maze import guilds
 from longniang_pcr.ui import runlog
 from longniang_pcr.ui.console import PROGRESS_MARK  # noqa: E402
 from longniang_pcr.maze.options import RunOptions  # noqa: E402
+from longniang_pcr.account import profiles  # noqa: E402
+from longniang_pcr.account import progress as scan_progress  # noqa: E402
 
 APP_ID = "xinlongniang-pcr"
 # 界面那一页的路径。Edge / Chrome 按「主机 + 路径」记应用窗口上次关掉时的大小（端口、参数不算）：龙娘pcr V1.14 用的是「/」，
@@ -51,11 +53,13 @@ NOISE = ("x: ", "after convert", "product: ", "nemu_connect", "connect not same 
 SILENT_S = 180.0              # 这么久收不到页面的消息，就当界面窗口没了
 STOP_WAIT_S = 15.0            # 退出时让正在跑的功能自己停下，最多等这么久，再不停就强制结束
 ASK_AFTER_S = 0.5             # 没换行的半行停住这么久不动 = 脚本在等回答
-WINDOW_SIZE = (340, 412)      # 界面窗口的大小，一直是这么大（2026-12-04 用户定：就现在这个大小，永远不要变）。
+WINDOW_SIZE = (340, 450)      # 界面窗口的大小，一直是这么大，页面不量、不改（2026-12-04 用户定：固定大小，永远不要变）。
+                              # 高度：首次设置不显示、所有下拉栏收起、排队表一行时刚好不用上下滚（12-04 14:11 用户定的量法）。
+                              # 12-06 07:38 用户要的：加了「扫描角色和练度」一栏，412 → 450（多出这一栏 33 + 间隔 5；按 100% 缩放算）。
                               # 页面不量、不改窗口；内容比窗口高时左边那一栏在窗口里上下滚。宽高按 100% 缩放算，别的缩放照比例放大
 WINDOW_TITLE = "新龙娘pcr"
 WHY_MARKS = ("停下了", "已停止", "× ", "×", "！", "! ")
-RECORDED = ("maze", "scan")   # 「统计 → 运行记录」记哪几项：每跑一次记一条（照 V1.14；2026-12-04 16:14 用户定）
+RECORDED = ("maze",)          # 「统计 → 运行记录」记哪几项：每跑一次记一条（照 V1.14；2026-12-04 16:14 用户定）；「扫描角色和练度」那一栏的也都记
 RECORD_TAIL = 8               # 不是黎明界迷宫的那几项：记它最后说的几行
 OUTPUT_DIR = "logs/输出"       # 每一项功能在界面上打印的字，同样存一份文件（排查、对结果时看）
 OUTPUT_KEEP = 30
@@ -82,6 +86,7 @@ class Job:
         self.stop_asked: float | None = None
         self.out = out                      # 这一项的输出另存的文件（打不开就是 None）
         self.first = 0                      # 这一项的输出从第几行开始（记运行记录时取它的最后几行）
+        self.profile = ""                   # 用的是哪个练度（有好几个练度时才记名字，运行记录里写上）
 
 
 def first_needed(root: Path) -> bool:
@@ -244,7 +249,7 @@ class Launcher:
         mins = (time.time() - job.started) / 60
         self.last = f"「{job.feature.title}」结束了（{'正常' if code == 0 else '代码 ' + str(code)}，用时 {mins:.1f} 分钟）"
         self.note(f"—— {self.last} ——")
-        if job.feature.key in RECORDED:
+        if job.feature.key in RECORDED or job.feature.group == "scan":
             self._record(job, code, mins)
         if job.feature.key == FT.UPDATE.key and code == 0 and self.facts.get("updated"):
             self.restart = time.time()                 # 换上了新版本：界面要重新打开才是新的
@@ -258,12 +263,16 @@ class Launcher:
                 out.close()
             except OSError:
                 pass
-        if job.feature.key == "scan" and code == 0:     # 账号数据刚写好：模拟程序照新的练度热身
+        if job.feature.group == "scan" and code == 0:   # 账号数据刚写好：模拟程序照新的练度热身
             self.sim.warm_async()
 
     def _record(self, job: Job, code: int, mins: float) -> None:
         """「统计 → 运行记录」的一条。黎明界迷宫：用它自己写的小结（logs/summary.txt）；别的：它最后说的几行。"""
         title, ended = job.feature.title, time.time()
+        if job.feature.group == "scan":
+            title = "扫描角色和练度 · " + title
+        if job.profile:
+            title += f"（练度「{job.profile}」）"
         span = f"从 {time.strftime('%m-%d %H:%M', time.localtime(job.started))} 到 {time.strftime('%m-%d %H:%M', time.localtime(ended))}"
         text, head = "", ""
         if job.feature.key == FT.MAZE.key:
@@ -300,12 +309,17 @@ class Launcher:
             return ""
         return why
 
-    def start(self, key: str, opts: dict[str, Any] | None = None) -> tuple[bool, str]:
+    def start(self, key: str, opts: dict[str, Any] | None = None, account: str = "") -> tuple[bool, str]:
+        """account：开始前先选这个练度（点「黎明界迷宫」时弹窗选的；不给就用现在选的）。"""
         feature = FT.all_features(self.root).get(key)
         if feature is None:
             return False, "没有这一项"
         if self.running():
             return False, f"「{self.job.feature.title}」还在运行，先等它结束或者点停止"
+        if account:
+            ok, msg = self.account_op({"op": "select", "file": account})
+            if not ok:
+                return False, msg
         run_opts = None
         if key == FT.MAZE.key:
             run_opts = RunOptions.from_dict(opts or {})
@@ -314,8 +328,11 @@ class Launcher:
         if why:
             return False, why
         stop_file = state_dir() / f"stop_{os.getpid()}_{int(time.time() * 1000)}.flag"
+        book = profiles.load(self.root)
+        prof = book.find(book.current) or book.items[0]
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
-                   LNPCR_STOP_FILE=str(stop_file), LNPCR_GUI="1", LNPCR_CLAUDE_HELP="1" if self.claude_on() else "0")
+                   LNPCR_STOP_FILE=str(stop_file), LNPCR_GUI="1", LNPCR_CLAUDE_HELP="1" if self.claude_on() else "0",
+                   **{profiles.ENV: prof.file})            # 这一项从头到尾用开始时选的练度（跑着的时候界面上换练度也不影响它）
         try:
             proc = subprocess.Popen(FT.command(feature, run_opts, self.python, self.root), cwd=str(self.root), env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
@@ -324,6 +341,7 @@ class Launcher:
             return False, f"没能启动：{e}"
         self.doing, self.why, self.facts = "正在启动……", "", {}
         self.job = Job(feature, proc, stop_file, output_file(self.root, feature.key))
+        self.job.profile = prof.name if len(book.items) > 1 else ""
         self.note(f"\n==================== {feature.title} ====================")
         with self.lock:
             self.job.first = self.base + len(self.lines)
@@ -425,7 +443,7 @@ class Launcher:
 
     # ---- 给页面的数据 ----
     def menu(self) -> dict[str, Any]:
-        """页面要画的东西：最上面那一栏的选项和现在的值、「其他」和「测试」两栏的按钮、是不是开发版。"""
+        """页面要画的东西：最上面那一栏的选项和现在的值、「扫描角色和练度」「其他」「测试」几栏的按钮、练度、是不是开发版。"""
         prefs = self.load_prefs()
         values = RunOptions.from_dict(prefs.get("maze")).to_dict()
         feats = FT.all_features(self.root)
@@ -434,9 +452,42 @@ class Launcher:
         return {"maze": {"ready": FT.MAZE.key in feats, "title": FT.MAZE.title, "desc": FT.MAZE.desc,
                          "specs": [dict(s, value=values[s["key"]]) for s in RunOptions.specs()],
                          "guilds": [guilds.SCORE] + list(guilds.NAMES)},
-                "other": rows("other"), "test": rows("test"), "flags": dict(prefs.get("flags") or {}), "sim": self.sim.info(),
+                "scan": rows("scan"), "accounts": self.accounts(), "other": rows("other"), "test": rows("test"), "flags": dict(prefs.get("flags") or {}), "sim": self.sim.info(),
                 "devmode": self.devmode(), "first_run": self.first,
                 "dev": {"claude": {"on": self.claude_on(), "key": self.has_key()}} if self.has_dev() else None}
+
+    # ---- 练度（多账号一个账号一份）----
+    def accounts(self) -> dict[str, Any]:
+        """「扫描角色和练度」那一栏上面那一行要的：有哪些练度（名字、几个角色、什么时候扫的）、选的是哪个、
+        选的那个有没有扫到一半停下的（有的话「继续扫描」才点得了）。"""
+        book = profiles.load(self.root)
+        cur = book.find(book.current) or book.items[0]
+        return {"list": book.rows(), "current": cur.file, "suggest": book.suggest(), "name_max": profiles.NAME_MAX,
+                "progress": scan_progress.info(book.progress_path(cur))}
+
+    def account_op(self, body: dict[str, Any]) -> tuple[bool, str]:
+        """选 / 新建 / 改名 / 删除练度。有功能在跑的时候不让改（它正用着某一份）。删除在页面上已经确认过。"""
+        if self.running():
+            return False, f"「{self.job.feature.title}」还在运行，等它结束再改练度"
+        op, file, name = str(body.get("op", "")), str(body.get("file", ""))[:40], str(body.get("name", ""))[:80]
+        book = profiles.load(self.root)
+        try:
+            if op == "select":
+                book.select(file)
+            elif op == "new":
+                book.add(name)
+            elif op == "rename":
+                book.rename(file, name)
+            elif op == "delete":
+                book.remove(file)
+            else:
+                return False, "不认识的操作"
+            book.save()
+        except ValueError as e:
+            return False, str(e)
+        except OSError as e:
+            return False, f"没存上：{e}"
+        return True, ""
 
     def state(self, since: int = 0) -> dict[str, Any]:
         with self.lock:
@@ -514,6 +565,8 @@ class Server:
                     self._json(la.menu())
                 elif path == "/api/stats":
                     self._json(la.stats())
+                elif path == "/api/accounts":
+                    self._json(la.accounts())
                 elif path == "/api/ping":
                     self._json({"ok": True, "app": APP_ID})
                 elif path == "/api/sim":
@@ -546,7 +599,8 @@ class Server:
                     body = {}
                 la = outer.launcher
                 if path == "/api/run":
-                    ok, msg = la.start(str(body.get("key", "")), body.get("opts") if isinstance(body.get("opts"), dict) else {})
+                    ok, msg = la.start(str(body.get("key", "")), body.get("opts") if isinstance(body.get("opts"), dict) else {},
+                                       str(body.get("account", ""))[:40])
                 elif path == "/api/input":
                     ok, msg = la.send(str(body.get("text", ""))[:200])
                 elif path == "/api/stop":
@@ -583,6 +637,10 @@ class Server:
                     ok, msg = True, ""
                 elif path == "/api/first_skip":
                     ok, msg = la.skip_first()
+                elif path == "/api/accounts":                # 练度：选 / 新建 / 改名 / 删除，回来带上改完的名单
+                    ok, msg = la.account_op(body)
+                    self._json({"ok": ok, "msg": msg, "accounts": la.accounts()})
+                    return
                 else:
                     self._send(404, b"not found", "text/plain")
                     return

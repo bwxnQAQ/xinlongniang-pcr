@@ -49,6 +49,7 @@ EX_ROWS = 3                                       # 列表里完整看得见的�
 EX_MAX = 600                                      # ★5 特别装备最多读这么多件（防止一直读下去）
 EX_DRAG_MOVE = 272                                # 特别装备列表拖一下（按住再抬手）平常挪这么多像素（2026-12-04 真机量了三次都是 272～274）
 LOOKS = 5                                         # 点了以后最多看这么多次，等页面换过来
+TUTORIAL_WAIT = 300                               # 游戏在讲解（账号第一次碰到某个功能）：最多等玩家点完这么多秒
 # 快速扫描（2026-12-06 起扫描都这样）：只看才能开花、专用装备两页，从现在这一页开始，看完停在另一页上——点 ▶ 换角色时还是那一页，
 # 下一个角色就从它开始，每个角色只点一次页签。专用装备页、★6 角色的才能开花页没有名字横条：主流程照左下角的头像认人，
 # 才能开花页上的全名（每个角色都会读到）再核对一遍。要看装备的角色（这个品级的第一个）最后再点一下「装备」。
@@ -72,6 +73,7 @@ class Pages:
         self.views: dict[str, tuple] = {}
         self.looks = 0                                    # 一共整页读了几次字、用了多少毫秒（扫描记录里每个角色记一笔，查哪台电脑慢在哪）
         self.ocr_ms = 0.0
+        self.last: tuple | None = None                    # 最近看的一眼（读不下去时把它存下来查）
 
     # ---- 看一眼 ----
     def look(self, unit_page: bool = False) -> tuple[np.ndarray, np.ndarray, list[R.Item]]:
@@ -83,7 +85,32 @@ class Pages:
         items = R.clean(ocr.read_items(src))
         self.ocr_ms += (time.perf_counter() - t0) * 1000.0
         self.looks += 1
-        return img, norm, items
+        said = R.tutorial(norm, items)
+        if said:                                          # 游戏在讲解：等玩家点完再看
+            self.wait_tutorial(img, said)
+            return self.look(unit_page)
+        self.last = (img, norm, items)
+        return self.last
+
+    def wait_tutorial(self, img: np.ndarray, said: str) -> None:
+        """游戏在讲解（可可萝的对话框，账号第一次碰到某个功能时游戏出的，例：「下面请让我对才能开花进行说明。」）。
+        扫描不替玩家点讲解（有的讲解要点强化之类的按钮）：存下画面、说一声，等玩家自己在游戏里点完，点完了接着来；
+        等了 TUTORIAL_WAIT 秒还在就停下。"""
+        self.log.shot(img, "scan_tutorial", png=True)
+        self.log.event("scan_tutorial", said=said)
+        self.log.say(f"  游戏在讲解：「{said[:40]}」——这个账号第一次碰到这个功能时游戏会出讲解。"
+                     f"请在游戏里把讲解点完，点完扫描会自己接着来（最多等 {TUTORIAL_WAIT // 60} 分钟）。")
+        end = time.time() + TUTORIAL_WAIT
+        while time.time() < end:
+            self.sleep(2.0)
+            img = self.shot()
+            norm = to_norm(img)
+            if not R.tutorial_like(norm) or not R.tutorial(norm, R.clean(ocr.read_items(norm))):
+                self.log.say("  讲解点完了，接着扫。")
+                self.sleep(1.0)
+                return
+        self.log.shot(img, "scan_stop", png=True)
+        raise Halt(f"游戏的讲解等了 {TUTORIAL_WAIT // 60} 分钟还在，停下。在游戏里把讲解点完，再点「扫描角色和练度」里的「继续扫描」——会从停下的地方接着扫")
 
     def tap_text(self, item: R.Item, label: str) -> None:
         """点读到的那几个字。只许点 SAFE_TEXT 里的字。"""

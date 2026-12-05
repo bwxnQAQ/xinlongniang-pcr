@@ -3,7 +3,7 @@
 清掉的（都是用的过程中这台电脑上产生的东西）：
   logs/                 运行记录和截图、每场战斗的记录
   data/learned/         边打边学的东西：头像、各公会的成绩
-  data/account.json     「扫描角色和练度」写的账号数据
+  data/account*.json    「扫描角色和练度」写的账号数据（所有练度、各自的上一份）和练度名单（accounts.json）
   排查包/               导出过的排查包
   config/settings.json  改回默认设置
   界面记住的选择、临时文件（在 %LOCALAPPDATA%\\xinlongniang-pcr 里）
@@ -26,8 +26,8 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 # 项目文件夹里要清的：（相对路径, 说明）
 IN_ROOT = (("logs", "运行记录和截图、每场战斗的记录"), ("data/learned", "边打边学的东西（头像、各公会的成绩）"),
-           ("data/account.json", "「扫描角色和练度」写的账号数据"), ("data/account.上一份.json", "账号数据的上一份"),
            ("排查包", "导出过的排查包"))
+ACCOUNTS = "account*.json"      # data/ 下：每个练度的账号数据（account.json、account_2.json……）、各自的上一份、练度名单 accounts.json
 # 运行环境那个文件夹里要清的
 IN_RT = (("gui_prefs.json", "界面记住的选择"), ("tmp", "临时文件"), ("sim_cache.sqlite", "模拟结果的缓存"))
 SETTINGS = "config/settings.json"
@@ -67,6 +67,11 @@ def measure(path: Path) -> tuple[int, int]:
 def plan(root: Path, rt: Path) -> list[tuple[Path, str, int, int]]:
     """现在有哪些要清：（路径, 说明, 几个文件, 多少字节）。只列上面写的那几处里真的存在的。"""
     out = []
+    data = root / "data"
+    for p in sorted(data.glob(ACCOUNTS)) if data.is_dir() else []:
+        if p.is_file() and not p.is_symlink():
+            what = "练度名单" if p.name == "accounts.json" else "账号数据的上一份" if ".上一份" in p.name else "「扫描角色和练度」写的账号数据"
+            out.append((p, what, 1, p.stat().st_size))
     for base, items in ((root, IN_ROOT), (rt, IN_RT)):
         for rel, what in items:
             p = base.joinpath(*rel.split("/"))

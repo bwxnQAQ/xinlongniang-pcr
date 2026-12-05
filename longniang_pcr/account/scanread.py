@@ -144,6 +144,35 @@ def ue_icon_grey(norm: np.ndarray | None) -> bool | None:
     return float(hsv[..., 1].mean()) < UE_GREY
 
 
+# ---------------------------------------------------------------- 游戏的讲解对话框
+# 2026-12-06 一位玩家：账号第一次碰到「才能开花」时游戏出了讲解（可可萝：「这个角色好像可以进行才能开花了。下面请让我对才能开花进行说明。」），
+# 一大块白框盖在角色强化页底下，名字横条认不出来，扫描停了。讲解要玩家自己点（有的讲解要点强化之类的按钮，扫描不替他点）。
+TUTORIAL_BOX = (260, 575, 780, 70)        # 对话框里面一块（1280×720）：讲解时几乎全是白的（那张真机截图 0.80）；角色强化页上真机 35 张最多 0.48
+TUTORIAL_WHITE = 0.65                     # 白的比例到这个才可能是讲解，再看字
+TUTORIAL_LINES = (215, 345, 560, 650)     # 讲解的那几行字：左边在 x 215～345、中心 y 在 560～650（说话人的名牌在它们上面一点）
+
+
+def tutorial_like(norm: np.ndarray | None) -> bool:
+    """画面底下是不是一大块白框（像游戏的讲解对话框）。只看颜色，很快：每张截图都可以先看它，像了再读字核对（tutorial）。"""
+    import cv2
+
+    x, y, w, h = TUTORIAL_BOX
+    if norm is None or norm.ndim != 3 or norm.shape[0] < y + h or norm.shape[1] < x + w:
+        return False
+    hsv = cv2.cvtColor(np.ascontiguousarray(norm[y:y + h, x:x + w]), cv2.COLOR_BGR2HSV)
+    return float(((hsv[..., 2] >= 225) & (hsv[..., 1] <= 40)).mean()) >= TUTORIAL_WHITE
+
+
+def tutorial(norm: np.ndarray | None, items: list[Item]) -> str:
+    """画面上是游戏的讲解对话框的话，返回框里写的话（不是返回空串）：底下一大块白框，框里左边有一两行字。"""
+    if not tutorial_like(norm):
+        return ""
+    x0, x1, y0, y1 = TUTORIAL_LINES
+    lines = sorted((it for it in items if x0 <= it[1][0] <= x1 and y0 <= it[1][1] + it[1][3] / 2 <= y1 and len(it[0]) >= 6),
+                   key=lambda it: it[1][1])
+    return "".join(it[0] for it in lines)
+
+
 def ue_tab(items: list[Item], norm: np.ndarray | None = None) -> dict[str, Any]:
     """{"name": 专武名, "level": 等级（没读到 None）, "cap": 强化上限, "none": 这一页写着没有 / 没装}。
     等级没读出来时：页面上写着「今后登场」这类字，或者图标是灰的（给了 norm 才看），都算没装（none，等级记 0，带 "grey" 的是看图标定的）；

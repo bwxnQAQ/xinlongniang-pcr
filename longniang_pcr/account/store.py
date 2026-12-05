@@ -96,10 +96,11 @@ class Account:
                    ex5=[dict(x) for x in d.get("ex5") or []],
                    ex_loadout={int(k): v for k, v in (d.get("ex_loadout") or {}).items()})
 
-    def save(self, path: Path) -> None:
-        """写新的之前把旧的另存成 account.上一份.json。"""
+    def save(self, path: Path, backup: bool = True) -> None:
+        """写新的之前把旧的另存成 account.上一份.json。
+        backup=False：同一次扫描里接着改（先写了角色，再一项一项补公主骑士强化、特别装备……）——上一份留着扫描之前的那一份，不让它被盖掉。"""
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
+        if backup and path.exists():
             path.replace(path.with_name(path.stem + ".上一份" + path.suffix))
         self.updated = self.updated or time.strftime("%Y-%m-%d %H:%M:%S")
         tmp = path.with_name(path.name + ".tmp")

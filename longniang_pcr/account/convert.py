@@ -67,10 +67,30 @@ def make_account(prev: Account | None, seen: Iterable[Any], gd: GameData, knight
     """扫描结果 → 账号数据。返回（账号数据, 给人看的几句说明）。
     alpha：扫描在游戏里读到的阿尔法强化（解锁了的节点）；None = 这一次没读出来（alpha_why 是原因），沿用上一份。
     alpha_all：命令行 --alpha-all（True = 全部节点，比读到的优先）；False = 一个都不算。"""
+    acc, notes = units_account(prev, seen, gd, when)
+    if ex5 is not None:
+        acc.ex5 = [dict(x) for x in ex5]
+    notes += apply_knight(acc, prev, gd, knight_read)
+    notes += apply_alpha(acc, prev, gd, alpha, alpha_all, alpha_why)
+    if ex5 is not None:
+        notes.append(ex5_summary(gd, acc.ex5) + (f"（{ex5_why}）" if ex5_why else ""))
+    elif acc.ex5:
+        notes.append(f"特别装备这一次没读成（{ex5_why or '没去读'}），沿用上一份的 {len(acc.ex5)} 件 ★5。")
+    else:
+        notes.append(f"特别装备这一次没读成（{ex5_why or '没去读'}），上一份里也没有：按没有 EX 算。")
+    return acc, notes
+
+
+def units_account(prev: Account | None, seen: Iterable[Any], gd: GameData, when: str = "") -> tuple[Account, list[str]]:
+    """只换角色那一部分：账号里有哪些角色、各自的练度按这一次读到的写（没读出来的项沿用上一份）；
+    公主骑士强化、职能精通、阿尔法强化、★5 特别装备原样沿用上一份（扫描接着一项一项补，见 tools/scan.py）。"""
     names = roster(gd)
     old = prev.units if prev else {}
     acc = Account(source="扫描角色和练度", updated=when or time.strftime("%Y-%m-%d %H:%M:%S"),
-                  ex5=[dict(x) for x in ex5] if ex5 is not None else ([dict(x) for x in prev.ex5] if prev else []))
+                  ex5=[dict(x) for x in prev.ex5] if prev else [])
+    if prev is not None:
+        acc.talent_levels, acc.talent_nodes, acc.master_nodes = dict(prev.talent_levels), dict(prev.talent_nodes), dict(prev.master_nodes)
+        acc.role_mastery, acc.alpha_nodes = dict(prev.role_mastery), list(prev.alpha_nodes)
     blind: list[str] = []
     fresh: list[str] = []
     detailed = 0
@@ -90,8 +110,34 @@ def make_account(prev: Account | None, seen: Iterable[Any], gd: GameData, knight
     if blind:
         notes.append(f"这几项没读出来、上一份里也没有，按保守的写了（等级品级 1、星级 3、没专武、没穿装备、技能 1 级）："
                      f"{'、'.join(blind[:12])}{'……' if len(blind) > 12 else ''}。")
+    return acc, notes
+
+
+def apply_alpha(acc: Account, prev: Account | None, gd: GameData, alpha: list[int] | None, alpha_all: bool | None = None,
+                alpha_why: str = "") -> list[str]:
+    """阿尔法强化写进 acc。alpha：在游戏里读到的解锁了的节点；None = 没读出来（alpha_why 是原因），沿用上一份。
+    alpha_all：True = 全部节点（设置里定的，比读到的优先）；False = 一个都不算。"""
+    if alpha_all:
+        acc.alpha_nodes = list(gd.enhance_nodes)
+        return [f"阿尔法强化：按全部点满写了 {len(acc.alpha_nodes)} 个节点。"]
+    if alpha_all is False:
+        acc.alpha_nodes = []
+        return ["阿尔法强化：按一个都没点算，模拟结果会偏低。"]
+    if alpha is not None:
+        acc.alpha_nodes = sorted(int(n) for n in alpha)
+        return [f"阿尔法强化：在游戏里读到 {len(acc.alpha_nodes)}/{len(gd.enhance_nodes)} 个节点解锁了。"]
+    if prev is not None and prev.alpha_nodes:
+        acc.alpha_nodes = list(prev.alpha_nodes)
+        return [f"阿尔法强化这一次没读出来（{alpha_why or '没去读'}），沿用上一份（{len(acc.alpha_nodes)} 个节点）。"]
+    acc.alpha_nodes = []
+    return [f"阿尔法强化这一次没读出来（{alpha_why or '没去读'}），上一份里也没有：按一个都没点算，模拟结果会偏低。"]
+
+
+def apply_knight(acc: Account, prev: Account | None, gd: GameData, knight_read: dict[str, Any] | None) -> list[str]:
+    """把读到的公主骑士强化（属性等级、属性技能、大师技能、职能精通）写进 acc；没读到的几项沿用上一份。返回给人看的说明。
+    完整扫描（make_account）和只扫「公主骑士强化」都用它。"""
     fit = K.fit(gd, knight_read)
-    notes += fit.notes
+    notes = list(fit.notes)
     acc.talent_levels = fit.talent_levels or (dict(prev.talent_levels) if prev else {})
     if fit.pages is not None:
         acc.talent_nodes, acc.master_nodes = fit.talent_nodes, fit.master_nodes
@@ -100,26 +146,7 @@ def make_account(prev: Account | None, seen: Iterable[Any], gd: GameData, knight
     acc.role_mastery = fit.role_mastery or (dict(prev.role_mastery) if prev else {})
     if not acc.talent_levels and not acc.talent_nodes and not acc.role_mastery:
         notes.append("公主骑士强化、职能精通都没读到，上一份里也没有：按零算，模拟结果会偏低。")
-    if alpha_all:
-        acc.alpha_nodes = list(gd.enhance_nodes)
-        notes.append(f"阿尔法强化：按全部点满写了 {len(acc.alpha_nodes)} 个节点。")
-    elif alpha_all is False:
-        notes.append("阿尔法强化：按一个都没点算，模拟结果会偏低。")
-    elif alpha is not None:
-        acc.alpha_nodes = sorted(int(n) for n in alpha)
-        notes.append(f"阿尔法强化：在游戏里读到 {len(acc.alpha_nodes)}/{len(gd.enhance_nodes)} 个节点解锁了。")
-    elif prev is not None and prev.alpha_nodes:
-        acc.alpha_nodes = list(prev.alpha_nodes)
-        notes.append(f"阿尔法强化这一次没读出来（{alpha_why or '没去读'}），沿用上一份（{len(acc.alpha_nodes)} 个节点）。")
-    else:
-        notes.append(f"阿尔法强化这一次没读出来（{alpha_why or '没去读'}），上一份里也没有：按一个都没点算，模拟结果会偏低。")
-    if ex5 is not None:
-        notes.append(ex5_summary(gd, acc.ex5) + (f"（{ex5_why}）" if ex5_why else ""))
-    elif acc.ex5:
-        notes.append(f"特别装备这一次没读成（{ex5_why or '没去读'}），沿用上一份的 {len(acc.ex5)} 件 ★5。")
-    else:
-        notes.append(f"特别装备这一次没读成（{ex5_why or '没去读'}），上一份里也没有：按没有 EX 算。")
-    return acc, notes
+    return notes
 
 
 CATEGORY_KIND = {1: "武器", 2: "防具", 3: "饰品"}

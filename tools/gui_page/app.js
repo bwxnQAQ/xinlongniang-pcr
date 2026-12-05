@@ -13,7 +13,7 @@ async function api(path, body){
 }
 function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
 
-// ---- 窗口大小：一直是 340×412，页面不量、不改（2026-12-04 用户定：就现在这个大小，永远不要变）----
+// ---- 窗口大小：一直是 340×450，页面不量、不改（2026-12-04 用户定：固定大小；12-06 加了「扫描角色和练度」一栏，高度跟着改成全部收起时刚好不用滚）----
 // 大小只在后台定（tools/gui.py 的 WINDOW_SIZE）。下拉栏打开、首次设置那一栏出来、多排几个公会、跑起来上面多出几行，
 // 都不撑大窗口：左边那一栏在窗口里上下滚。
 
@@ -46,6 +46,47 @@ function pickBox(text, choices, primary = 0){
     $('dlg').hidden = false;
     $('dlgmsg').scrollTop = 0;
     setTimeout(() => { try { row.querySelector('button[data-i="' + primary + '"]').focus(); } catch (e) {} }, 0);
+  });
+}
+// 填一个名字的提示框（新建、改名练度用）：按「确定」或回车返回填的字，取消、按 Esc 返回 null
+function promptBox(text, value, max){
+  return new Promise(res => {
+    if (DLG.done) dlgClose(false);
+    const msg = $('dlgmsg');
+    msg.textContent = String(text == null ? '' : text);
+    const inp = document.createElement('input');
+    inp.id = 'dlginp'; inp.value = value || ''; inp.maxLength = max || 16; inp.autocomplete = 'off';
+    inp.onkeydown = e => { if (e.key === 'Enter'){ e.preventDefault(); dlgClose(true); } };
+    msg.appendChild(inp);
+    $('dlgno').style.display = '';
+    DLG.done = ok => res(ok ? inp.value.trim() : null);
+    $('dlg').hidden = false;
+    setTimeout(() => { try { inp.focus(); inp.select(); } catch (e) {} }, 0);
+  });
+}
+// 从一列里点一个的提示框（开始迷宫时选练度用）：一行一个，点哪个就是哪个；primary 是默认的那个（回车选它）。取消、按 Esc 返回 -1
+function listBox(text, choices, primary = 0){
+  return new Promise(res => {
+    if (DLG.done) dlgClose(false);
+    const row = $('dlgbtn'), keep = row.innerHTML, msg = $('dlgmsg');
+    const done = i => { row.innerHTML = keep; DLG.done = null; $('dlg').hidden = true; res(i); };
+    msg.textContent = String(text == null ? '' : text);
+    const list = document.createElement('div');
+    list.className = 'dlglist';
+    choices.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = i === primary ? 'primary' : 'ghost';
+      b.textContent = c;
+      b.onclick = () => done(i);
+      list.appendChild(b);
+    });
+    msg.appendChild(list);
+    row.innerHTML = '<button class="ghost">取消</button>';
+    row.querySelector('button').onclick = () => done(-1);
+    DLG.done = v => done(v ? primary : -1);
+    $('dlg').hidden = false;
+    msg.scrollTop = 0;
+    setTimeout(() => { try { list.children[primary].focus(); } catch (e) {} }, 0);
   });
 }
 document.addEventListener('keydown', e => {
@@ -128,6 +169,8 @@ function mazeOpts(resume){
   return o;
 }
 async function runMaze(resume){
+  const who = await chooseAccount();
+  if (who === null) return;
   const o = mazeOpts(resume), laps = o.queue.reduce((a, r) => a + r[1], 0);
   if (!menu.flags.join_anim){
     if (!await askBox('第一次开始之前：\n\n请先在游戏的设定里，把黎明界迷宫里「角色加入」的动画（演出）关掉。开着的话每次有角色加入都要多等几秒，工具也更容易认错画面。\n\n关好了点「确定」，以后不再提醒。')) return;
@@ -139,8 +182,9 @@ async function runMaze(resume){
   if (o.resume && !await askBox('接着打进行中的一局。\n\n游戏里如果有一局打到一半，工具会从那一局的地图接手往下打；该撤退重开的时候（某一场打了几次都没过、勾了的重开选项不满足）会把那一局撤退掉。' +
       '\n中途接手的局不估分（接手以前打了几场看不到）' + (o.spend ? '，走到最终首领跟前也不按分数线撤退，直接打。' : '。') +
       (o.spend ? '' : '\n没勾「使用门票」：走到最终首领跟前就停下，不打它。') + '\n确定开始吗？')) return;
-  const r = await api('/api/run', {key: 'maze', opts: o});
+  const r = await api('/api/run', {key: 'maze', opts: o, account: who});
   if (!r.ok && r.msg) await tellBox(r.msg);
+  loadAccounts();
   poll();
 }
 
@@ -157,7 +201,7 @@ function drawFirst(){
   setButtons();
 }
 async function skipFirst(){
-  if (!await askBox('不做首次设置了吗？\n\n以后这一栏不再出现。要扫描角色和练度，在「其他」里点「扫描角色和练度」。')) return;
+  if (!await askBox('不做首次设置了吗？\n\n以后这一栏不再出现。要扫描角色和练度，在「扫描角色和练度」那一栏点「完整扫描」。')) return;
   const r = await api('/api/first_skip', {});
   if (!r.ok && r.msg){ await tellBox(r.msg); return; }
   firstRun = false; drawFirst();
@@ -173,6 +217,63 @@ async function equipChanged(e){
     '同意工具去改这一项吗？不同意的话，这个勾会取消。');
   if (ok){ await api('/api/flag', {name: 'ex_ok'}); menu.flags.ex_ok = true; }
   else box.checked = false;
+}
+
+// ---- 「扫描角色和练度」那一栏（2026-12-06 用户定：单独一栏，放在「统计」上面；标题后面不写当前练度）----
+// 上面一行选练度（多账号一个账号一份，名字自己起）、新建、改名、删除；下面是完整扫描、继续扫描、各项单独扫。扫描都写进选中的那个练度
+let acc = null;
+function curAcc(){ return acc ? (acc.list.find(x => x.current) || acc.list[0]) : null; }
+function shortTime(t){ const m = String(t || '').match(/^\d{4}-(\d{2}-\d{2}) (\d{2}:\d{2})/); return m ? m[1] + ' ' + m[2] : String(t || ''); }
+function scanBtn(key){ const it = (menu.scan || []).find(x => x.key === key); return it ? btnHtml(it) : ''; }
+function drawScan(){
+  if (!acc || !menu) return;
+  const cur = curAcc() || {name: '', units: 0, updated: ''}, p = acc.progress;
+  $('scanbody').innerHTML =
+    '<div class="acrow"><span>练度</span><select id="acsel" data-lock="1" onchange="acSelect(this.value)" title="扫描写进哪个练度；有好几个游戏账号的一个账号建一个">' +
+    acc.list.map(x => '<option value="' + esc(x.file) + '"' + (x.current ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>' +
+    '<button class="mini" data-lock="1" onclick="acNew()" title="再建一个练度（另一个游戏账号用）">新建</button>' +
+    '<button class="mini" data-lock="1" onclick="acRename()">改名</button>' +
+    '<button class="mini" data-lock="many" onclick="acDelete()" title="删掉这个练度和它的账号数据">删除</button></div>' +
+    '<div class="note acinfo">' + esc(cur.units ? cur.units + ' 个角色，' + shortTime(cur.updated) + ' 扫描的' : '还没扫过：先点「完整扫描」') + '</div>' +
+    '<div class="btns">' + scanBtn('scan') + scanBtn('scan_continue') + '</div>' +
+    (p ? '<div class="note warn">' + esc('上一次（' + p.when + '）' + p.text + '——点「继续扫描」接着扫') + '</div>' : '') +
+    '<div class="note">单独扫一项（别的不动）：</div><div class="btns">' + ['scan_units', 'scan_knight', 'scan_ex5', 'scan_alpha'].map(scanBtn).join('') + '</div>';
+  setButtons();
+}
+async function loadAccounts(){ try { acc = await api('/api/accounts'); drawScan(); } catch (e) {} }
+async function acOp(body){
+  const r = await api('/api/accounts', body);
+  if (r.accounts){ acc = r.accounts; drawScan(); }
+  if (!r.ok && r.msg) await tellBox(r.msg);
+  return !!r.ok;
+}
+function acSelect(file){ return acOp({op: 'select', file: file}); }
+async function acNew(){
+  const name = await promptBox('新建一个练度（有好几个游戏账号的，一个账号建一个）。新建的是空的：选着它点「完整扫描」，扫描就写进它。\n\n起个名字：', acc.suggest, acc.name_max);
+  if (name === null) return;
+  await acOp({op: 'new', name: name});
+}
+async function acRename(){
+  const cur = curAcc();
+  const name = await promptBox('给练度「' + cur.name + '」改个名字：', cur.name, acc.name_max);
+  if (name === null || name === cur.name) return;
+  await acOp({op: 'rename', file: cur.file, name: name});
+}
+async function acDelete(){
+  const cur = curAcc();
+  if (!await askBox('删掉练度「' + cur.name + '」吗？\n\n它的账号数据（' + (cur.units ? cur.units + ' 个角色' : '还没扫过') + '）和没扫完的进度会一起删掉，删了就找不回来。')) return;
+  await acOp({op: 'delete', file: cur.file});
+}
+// 点「黎明界迷宫」开始时：有两个以上练度就问这一次用哪个（只有一个不问）。返回选的那个的文件名（一个练度时是空的）；取消返回 null
+async function chooseAccount(){
+  await loadAccounts();
+  if (!acc || acc.list.length < 2) return '';
+  const i = await listBox('这一次用哪个练度？\n游戏里现在登的是哪个账号，就选哪个。',
+    acc.list.map(x => x.name + '（' + (x.units ? x.units + ' 个角色' : '还没扫过') + '）'), Math.max(0, acc.list.findIndex(x => x.current)));
+  return i < 0 ? null : acc.list[i].file;
+}
+function noProgress(key){
+  return key === 'scan_continue' && !(acc && acc.progress) ? '没有扫到一半停下的：上一次扫完了，或者停下超过 24 小时了' : '';
 }
 
 // ---- 「其他」和「测试」两栏 ----
@@ -198,10 +299,13 @@ async function claudeKey(){
   if (!r.ok){ await tellBox(r.msg || '没存上'); return; }
   menu.dev.claude.key = true; drawLists(); setButtons();
 }
-function find(key){ return menu.other.concat(menu.test).find(it => it.key === key); }
+function find(key){ return [].concat(menu.scan || [], menu.other || [], menu.test || []).find(it => it.key === key); }
 async function run(key){
   const it = find(key);
   if (it && it.confirm && !await askBox(it.confirm)) return;
+  const p = acc && acc.progress;
+  if ((key === 'scan' || key === 'scan_units') && p && !await askBox('上一次扫到一半停下了（' + p.when + '：' + p.text + '）。\n\n' +
+      (key === 'scan' ? '「完整扫描」' : '「角色练度」') + '会从头扫，上一次的进度就不要了；要接着上一次扫，点「继续扫描」。\n\n确定从头扫吗？')) return;
   const r = await api('/api/run', {key});
   if (!r.ok && r.msg) await tellBox(r.msg);
   detail(true);
@@ -210,14 +314,16 @@ async function run(key){
 function setButtons(){
   for (const b of document.querySelectorAll('button[data-key]')){
     if (b.dataset.t === undefined) b.dataset.t = b.title || '';
-    const why = simWhy(b.dataset.key);
+    const why = simWhy(b.dataset.key) || noProgress(b.dataset.key);
     b.disabled = running || (b.dataset.key === 'maze' && !menu.maze.ready) || !!why;
     b.title = why || b.dataset.t;
   }
+  for (const el of document.querySelectorAll('[data-lock]'))          // 练度那一行：有功能在跑时不能改（它正用着某一个练度）
+    el.disabled = running || (el.dataset.lock === 'many' && !(acc && acc.list.length > 1));
 }
 // 模拟程序还没好（没下载、在下载、在准备、在热身）时功能都不能点；没接上时只有不用模拟程序的几项（导出排查包、恢复初始状态）能点；
 // 导出排查包什么时候都能点（anytime）
-function featItem(key){ return [].concat(menu.other || [], menu.test || []).find(x => x.key === key); }
+function featItem(key){ return [].concat(menu.scan || [], menu.other || [], menu.test || []).find(x => x.key === key); }
 function featNeedsSim(key){
   if (key === 'maze') return true;
   const it = featItem(key);
@@ -427,7 +533,7 @@ async function loadSim(){
   if (i.error) rows.push('<div class="warn">上一次出错：' + esc(i.error) + '</div>');
   rows.push('<h4>账号数据</h4>');
   rows.push(a ? '<div>' + a.units + ' 个角色（' + esc(a.source) + '，' + esc(a.updated) + '）；阿尔法强化 ' + a.alpha + ' 个节点（扫描时问的）</div>'
-              : '<div class="warn">还没有：点下面「其他」里的「扫描角色和练度」。</div>');
+              : '<div class="warn">还没有：在「扫描角色和练度」那一栏点「完整扫描」。</div>');
   rows.push('<div class="fine">战斗模拟由 PCRCalculator 提供（' + esc(i.source) + '，许可证 ' + esc(i.license_name) + '）。新龙娘pcr 只通过它的接口调用，不改它的程序。</div>');
   $('simbody').innerHTML = rows.join('');
 }
@@ -509,7 +615,7 @@ async function poll(){
   if (s.restart){ restartNow(); return; }
   if (!!s.first !== firstRun){ firstRun = !!s.first; drawFirst(); }
   if ($('simcard').open && s.sim && (s.sim.job || s.sim.state !== (simInfo || {}).state)) loadSim();
-  if (wasRunning && !running) loadStats();
+  if (wasRunning && !running){ loadStats(); loadAccounts(); }
   wasRunning = running;
   setButtons();
 }
@@ -521,6 +627,7 @@ window.addEventListener('pagehide', () => { if (!gone) navigator.sendBeacon('/ap
   try { if (localStorage.getItem('xlnpcr_detail') === '1') detail(true); } catch (e) {}
   menu = await api('/api/menu');
   firstRun = !!menu.first_run;
-  drawFirst(); drawHero(); drawLists(); loadStats(); drawSimLine(menu.sim); poll(); setInterval(poll, 450);
+  acc = menu.accounts || null;
+  drawFirst(); drawHero(); drawLists(); drawScan(); loadStats(); drawSimLine(menu.sim); poll(); setInterval(poll, 450);
   startupPopups();
 })();

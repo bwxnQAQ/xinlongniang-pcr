@@ -181,9 +181,14 @@ def build(root: Path | None = None, out: Path | None = None, laps: int = LAPS, m
                 z.writestr("battles.jsonl", data[data.find(b"\n") + 1:] if len(data) == BATTLES_TAIL else data)
             except OSError:
                 pass
-        for rel in ("config/settings.json", "data/account.json", "logs/soak.json"):
+        for rel in ("config/settings.json", "logs/soak.json"):
             if (root / rel).is_file():
                 add(root / rel, rel)
+        for f in sorted((root / "data").glob("account*.json")) if (root / "data").is_dir() else []:     # 每个练度的账号数据和练度名单（上一份不装）
+            if f.is_file() and ".上一份" not in f.name:
+                add(f, f"data/{f.name}")
+        for f in sorted((root / "logs" / "scan_progress").glob("*.json")) if (root / "logs" / "scan_progress").is_dir() else []:
+            add(f, f"scan_progress/{f.name}")              # 扫到一半停下的进度（继续扫描用）
         learned = root / "data" / "learned"
         for p in sorted(learned.glob("*.json")) if learned.is_dir() else []:
             if p.stat().st_size <= SMALL_MB * 1024 * 1024:

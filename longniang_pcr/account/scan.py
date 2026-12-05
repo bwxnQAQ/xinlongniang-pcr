@@ -1,5 +1,5 @@
 """扫描角色和练度：到「角色强化」页一个一个往后翻，读出账号里有哪些角色和各自的练度，最后读账号的公主骑士强化，
-写成账号数据（PCRCalculator 的字段，data/account.json；怎么转见 convert.py）。
+写成账号数据（PCRCalculator 的字段，写进选中的练度：data/account*.json，见 profiles.py；怎么转见 convert.py）。
 
 走法（和 V1.14 的「读角色」一样）：角色一览 → 点第一张卡 → 「角色强化」页 → 读完点右边的 ▶ 换下一个角色，一直点到又回到第一个为止。
 每个角色：横条上的本名、左下角的头像、等级、品级、好感度；带页签的扫描（full）再翻右边的页签——
@@ -17,6 +17,10 @@
 
 专武 2 的等级读它图标底下的星数（有两把专武的角色，专用装备页左上并排两个图标）。
 角色读完以后：公主骑士强化（scanpages.Pages.knight）、仓库里的 ★5 特别装备（Pages.ex5）、黎明界的阿尔法强化（Pages.alpha）。
+
+继续扫描（2026-12-06 用户要的）：走的时候记下「这一圈从谁开始、按顺序走过谁、现在停在谁」（walked），每认出 / 读完一个角色交给
+on_progress 存起来（account/progress.py）。下一次给回 resume：游戏上还是停下的那个角色，就从他接着往后翻，翻到上一次的第一个
+就算转完一圈（中间那一段上一次读过了，按上一次读到的算）；不是那个角色，就从现在这个角色开始转一整圈，读过的认一下就翻过去。
 """
 from __future__ import annotations
 
@@ -163,14 +167,24 @@ class ScanResult:
 class Scan:
     fast = False                                 # 快速扫描（见 __init__）；自测里用 __new__ 做出来的没有调 __init__，照不快的算
     ref_now = False                              # 快速扫描：这个角色的装备成了这个品级的标准（记录里写一句）
+    started = arc = False                        # 「继续扫描」用的几样（见 __init__）；__new__ 做出来的照「从头扫、不记进度」算
+    resume: dict[str, Any] | None = None
+    on_progress: Any = None
+    walked: dict[str, Any] | None = None
 
     def __init__(self, dev: Any, book: PageBook, human: Any, log: Any, stop: Any, faces: FaceBook, units: dict[int, Unit],
                  max_chars: int = MAX_CHARS, full: bool = False, account: bool = False,
-                 cache: dict[int, dict[str, Any]] | None = None, on_unit: Any = None, gd: Any = None, fast: bool = False):
+                 cache: dict[int, dict[str, Any]] | None = None, on_progress: Any = None, gd: Any = None, fast: bool = False,
+                 resume: dict[str, Any] | None = None):
         """full：每个角色再翻页签（才能开花、专用装备、技能强化、装备四个）；fast（和 full 一起给）：只翻才能开花、专用装备，
         技能等级按角色等级写，装备每个品级只看第一个角色、同品级的都按它写；account：最后读公主骑士强化的四页。
-        cache：这一轮前面（上一次中途停下之前）已经读过页签的角色 {编号: 读到的}，再碰到就不重翻页签；on_unit(Seen)：每读完一个角色叫一次。"""
-        self.cache, self.on_unit = dict(cache or {}), on_unit
+        cache：上一次中途停下之前已经读过页签的角色 {编号: 读到的}，再碰到就不重翻页签（这一次读的也记进去）；
+        resume：上一次走过的那一段 {first, order, at}（见 account/progress.py）——这一次要是从 at 那个角色接着走，走到 first 就算转完一圈；
+        on_progress(Scan)：认出一个角色、读完一个角色都叫一次（「继续扫描」的进度就在这时候记下来）。"""
+        self.cache, self.on_progress, self.resume = dict(cache or {}), on_progress, resume
+        self.walked: dict[str, Any] = {"first": None, "order": [], "at": None}   # 这一圈：从谁开始的、按顺序走过谁、现在在谁
+        self.started = False                     # 这一次认出过角色没有
+        self.arc = False                         # 这一次是接着上一次那一段往后走的（从上一次停下的那个角色开始）
         self.dev, self.book, self.human, self.log, self.stop, self.faces, self.units = dev, book, human, log, stop, faces, units
         self.full, self.account = full, account
         self.fast = fast and full
@@ -244,6 +258,19 @@ class Scan:
 
     # ---- 主流程 ----
     def run(self) -> ScanResult:
+        """一个一个往后翻读角色（walk），转完一圈了再读公主骑士强化、★5 特别装备、阿尔法强化（account=True 的时候）。
+        tools/scan.py 不用这个：它走完先写角色，再一项一项读、读成一项写一项（见那边），这里留给自测和只读不写的场合。"""
+        out = self.walk()
+        if out.done and self.account:
+            t0 = time.time()
+            out.knight = self.read_knight()
+            out.ex5 = self.read_ex5()
+            out.alpha = self.read_alpha()
+            out.seconds = round(out.seconds + time.time() - t0, 1)
+        return out
+
+    def walk(self) -> ScanResult:
+        """在「角色强化」页一个一个往后翻（只点列表里的第一张卡和右边的 ▶），转完一圈回到第一个就算读完（done）。"""
         t0 = time.time()
         if not ocr.available():
             raise Halt("这台电脑上读字的组件没装好，读不了名字和等级：" + ocr.why_missing())
@@ -255,6 +282,12 @@ class Scan:
         while True:
             img = self._shot()
             norm = to_norm(img)
+            if R.tutorial_like(norm):            # 底下一大块白框：游戏在讲解？读字核对，是的话等玩家点完（见 Pages.wait_tutorial）
+                said = R.tutorial(norm, R.clean(ocr.read_items(norm)))
+                if said:
+                    self.pages.wait_tutorial(img, said)
+                    last = None
+                    continue
             extent = banner_extent(norm)
             plain, icon = False, None            # plain：快速扫描停在没有名字横条的页上（专用装备页、★6 角色的才能开花页），照头像认人
             if extent is None:                   # 不是「角色强化」页（或者被什么盖住了）：只有还没进去、而且在列表上，才点第一张卡
@@ -306,14 +339,21 @@ class Scan:
             bad = noname = 0
             if prev is not None and CD.same_card(prev, fp) >= SAME_FACE:        # ▶ 点了但还是这个角色
                 stuck += 1
-                if stuck >= 3:
+                if stuck >= 3 and len(out.seen) <= 1:
                     self.log.say("  点了几次 ▶ 都还是同一个角色：名单只有这些，结束。")
                     out.done = True
                     break
+                if stuck >= 3:                   # 名单转到底会回到第一个；读了好几个以后 ▶ 点不动，是有东西挡住了（讲解、弹窗……）：不当成读完
+                    self._halt(img, f"读到第 {len(out.seen)} 个以后，点了几次 ▶ 都还是同一个角色：多半有东西挡住了，停下（画面已存下来），"
+                                    "这一次不写账号数据。把挡住的东西关掉（游戏别换角色），再点「扫描角色和练度」里的「继续扫描」——从停下的地方接着扫，读过的不重读")
             else:
                 stuck = 0
                 if first is not None and CD.same_card(first, fp) >= SAME_FACE:
                     self.log.say("  又回到了第一个角色：全部读完。")
+                    out.done = True
+                    break
+                if self.arc and out.seen and identify(self.units, self.faces, base, fp, icon["role"], icon["attr"])[0] == self.walked["first"]:
+                    self._join_arc()             # 接着上一次往后走，走到了上一次的第一个：中间那一段上一次读过了，转完一圈
                     out.done = True
                     break
                 unread_run = self._note(img, base, icon, unread_run)
@@ -327,12 +367,6 @@ class Scan:
             last = None
             self.stop.sleep(0.6)
         self.faces.save()
-        if out.done and self.account:
-            self.log.say("  角色读完了，再看账号的「公主骑士强化」（只翻页签、看强化详情，不点任何强化）。")
-            out.knight = self.pages.knight()
-            self.log.event("scan_knight", read=out.knight)
-            out.ex5 = self.read_ex5()
-            out.alpha = self.read_alpha()
         out.seconds = round(time.time() - t0, 1)
         self.log.event("scan_done", done=out.done, count=len(out.seen), unknown=len(out.unknown), taps=out.taps, seconds=out.seconds)
         return out
@@ -350,7 +384,11 @@ class Scan:
         self.log.say(f"  特别装备：点开了 {len(items)} 件，认出 {len(ok)} 件 ★5"
                      + (f"，{len(bad)} 件名字对不上（{'、'.join(x.name or '？' for x in bad[:5])}）" if bad else "")
                      + (f"；{res['why']}" if res["why"] else "") + "。")
-        self.log.event("scan_ex5", read=len(items), ok=len(ok), bad=len(bad), why=res["why"], rows=res.get("rows"))
+        top = []
+        if res["why"] and self.pages.last is not None:      # 读不下去：把当时那一眼存下来，上面那一截读到的字也记下（排查包里看是什么画面）
+            self.log.shot(self.pages.last[0], "scan_ex5_fail", png=True)
+            top = [t for t, b, _s in self.pages.last[2] if b[1] < 200][:40]
+        self.log.event("scan_ex5", read=len(items), ok=len(ok), bad=len(bad), why=res["why"], rows=res.get("rows"), **({"top": top} if top else {}))
         return res
 
     def run_ex5(self) -> ScanResult:
@@ -382,20 +420,27 @@ class Scan:
         self.out.seconds = round(time.time() - t0, 1)
         return self.out
 
+    def read_knight(self) -> dict[str, Any] | None:
+        """进底下的「强化」读账号的公主骑士强化四页（只翻页签、看强化详情，不点任何强化）。进不去返回 None。"""
+        self.log.say("  再看账号的「公主骑士强化」（只翻页签、看强化详情，不点任何强化）。")
+        got = self.pages.knight()
+        self.log.event("scan_knight", read=got)
+        return got
+
     def run_account(self) -> ScanResult:
         """只读账号的公主骑士强化（游戏要停在某个角色的「角色强化」页）。试这一段的时候用。"""
         if not ocr.available():
             raise Halt("这台电脑上读字的组件没装好：" + ocr.why_missing())
         t0 = time.time()
-        self.out.knight = self.pages.knight()
+        self.out.knight = self.read_knight()
         self.out.seconds = round(time.time() - t0, 1)
-        self.log.event("scan_knight", read=self.out.knight)
         return self.out
 
     def _note(self, img: np.ndarray, base: str, icon: dict, unread_run: int) -> int:
         """记下这一页的角色。返回连续认不出来的个数。"""
         out = self.out
         uid, how = identify(self.units, self.faces, base, icon["fp"], icon["role"], icon["attr"])
+        self._at(uid)
         s = Seen(uid, self.text, how, read_number(img, LEVEL_BOX, "level"), read_number(img, RANK_BOX, "rank"), read_number(img, LOVE_BOX, "love"))
         t0, looks0, ocr0, shots0, shot0 = time.perf_counter(), self.pages.looks, self.pages.ocr_ms, self.shots, self.shot_ms
         old = self.cache.get(uid) if uid is not None else None
@@ -409,9 +454,8 @@ class Scan:
             s.missed = ["页签沿用上一次读的"]
         elif self.full:
             uid, how = self._details(s, uid, how)
-            if uid is not None and self.on_unit is not None and not s.missed:
-                self.on_unit(s)
         out.seen.append(s)
+        self._passed(s)
         n = len(out.seen)
         if uid is not None:
             if how != "头像":                    # 靠名字认出来的：把这张头像记进头像库，黎明界里就认得了
@@ -444,6 +488,59 @@ class Scan:
                        secs=round(time.perf_counter() - t0, 2), looks=self.pages.looks - looks0, ocr_ms=round(self.pages.ocr_ms - ocr0),
                        shots=self.shots - shots0, shot_ms=round(self.shot_ms - shot0))
         return unread_run
+
+    # ---- 走过的那一段：「继续扫描」用 ----
+    def _at(self, uid: int | None) -> None:
+        """认出了游戏上现在这个角色（还没读页签）：记下「停在谁」——这时候停下，下次从他接着来。
+        这一次认出的第一个角色要是正好是上一次停下的那个（at），就接着上一次那一段往后走，走到上一次的第一个（first）就算转完一圈；
+        不是的话（换过角色、回过列表）这一次从他开始重新算一圈——读过的角色照样不重翻页签，只是要走一整圈。"""
+        if not self.started:
+            self.started = True
+            r = self.resume or {}
+            self.arc = uid is not None and r.get("first") is not None and uid == r.get("at")
+            if self.arc:
+                self.walked = {"first": r["first"], "order": [u for u in r.get("order") or [] if u != uid], "at": uid}
+                self.log.say(f"  从上一次停下的那个角色接着往后扫：上一次读了 {len(self.walked['order'])} 个，走到上一次的第一个就算转完一圈。")
+            else:
+                self.walked = {"first": uid, "order": [], "at": uid}
+                if self.resume and self.resume.get("at") is not None:
+                    self.log.say("  游戏上不是上一次停下的那个角色：从这个角色开始转一整圈（读过的角色不重翻页签，认一下就往后翻）。")
+        self.walked["at"] = uid
+        self._tell()
+
+    def _passed(self, s: Seen) -> None:
+        """一个角色读完了：记进这一圈走过的、记进读过的（下次再碰到不重翻页签）。"""
+        if len(self.out.seen) == 1 and s.uid != self.walked["at"]:      # 第一个角色读了才能开花页上的全名，认成了别人
+            if self.arc:
+                self.arc = False
+                self.walked["order"] = []
+            self.walked["first"] = s.uid
+        if s.uid is not None:
+            if s.uid not in self.walked["order"]:
+                self.walked["order"].append(s.uid)
+            if self.full and not (s.missed and s.missed[0] == "页签沿用上一次读的"):
+                self.cache[s.uid] = {k: getattr(s, k) for k in DETAIL_KEYS}
+        self.walked["at"] = s.uid
+        self._tell()
+
+    def _tell(self) -> None:
+        if self.on_progress is not None:
+            self.on_progress(self)
+
+    def _join_arc(self) -> None:
+        """接上上一次读过的那一段：上一次走过、这一次没走到的角色，按上一次读到的算进这一次。"""
+        have = {s.uid for s in self.out.seen if s.uid is not None}
+        added = 0
+        for uid in self.walked["order"]:
+            d = self.cache.get(uid)
+            if uid in have or d is None:
+                continue
+            self.out.seen.append(Seen(uid, "", "上一次读的", d.get("level"), d.get("rank"), d.get("love"), d.get("power"), d.get("rarity"),
+                                      d.get("ue1"), d.get("ue2"), dict(d.get("skills") or {}), d.get("equip"), ["页签沿用上一次读的"]))
+            have.add(uid)
+            added += 1
+        self.log.say(f"  走到了上一次的第一个角色：上一次停下之前读的 {added} 个接上，一共 {len(self.out.seen)} 个，全部读完。")
+        self.log.event("scan_join", added=added, total=len(self.out.seen))
 
     def _details(self, s: Seen, uid: int | None, how: str) -> tuple[int | None, str]:
         """把这个角色的页签读一遍，记到 s 上。才能开花页上写着带版本的全名：读到了就按全名认人（比头像准）。

@@ -17,13 +17,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from longniang_pcr import config, paths
+from longniang_pcr.account import profiles
 from longniang_pcr.account.store import Account
 from longniang_pcr.sim import install
 from longniang_pcr import sizes as SZ
 from longniang_pcr.sim.server import find_exe
 from longniang_pcr.sim.simulator import OFF, PREPARING, READY, SimDown, Simulator, cn_time_text
 
-ACCOUNT = "data/account.json"
 FETCHING = ("download", "sync", "import")       # 在下载 / 同步 / 导入模拟程序：这段时间功能都不能开、不能重启它
 
 
@@ -130,7 +130,7 @@ class SimKeeper:
 
     def account(self) -> Account | None:
         try:
-            return Account.load(self.root / ACCOUNT)
+            return Account.load(profiles.active_path(self.root))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -458,15 +458,16 @@ class SimKeeper:
             return "热身好了"
         if self.warm_error:
             return f"热身没做完（{self.warm_error[:60]}），点开始时会接着热"
-        if not (self.root / ACCOUNT).is_file():
+        if not profiles.active_path(self.root).is_file():
             return "还没热身（扫描过角色、有了账号数据才热身）"
         return "还没热身（点开始时会先热身）"
 
     def shared_warm(self, sim: Simulator) -> bool:
         """这个模拟程序是不是已经按现在的账号数据热身过（界面自己热的，或者跑迷宫的程序热的）。"""
+        acc_file = profiles.active_path(self.root)
         try:
             stamp = (sim.state_file.stat().st_mtime_ns if sim.state_file.is_file() else 0,
-                     (self.root / ACCOUNT).stat().st_mtime_ns if (self.root / ACCOUNT).is_file() else 0, sim.status.port)
+                     acc_file.stat().st_mtime_ns if acc_file.is_file() else 0, sim.status.port, acc_file.name)
         except OSError:
             return bool(sim.status.warm)
         if self._warm_seen and self._warm_seen[0] == stamp:

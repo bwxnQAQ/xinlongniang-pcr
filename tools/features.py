@@ -25,7 +25,7 @@ class Feature:
     desc: str                        # 一句说明
     script: str                      # 跑哪个脚本（相对项目文件夹）
     args: tuple[str, ...] = ()
-    group: str = "other"             # main（最上面那一栏）/ other（「其他」）/ test（「测试」）/ hidden（不出按钮，界面自己调）
+    group: str = "other"             # main（最上面那一栏）/ scan（「扫描角色和练度」）/ other（「其他」）/ test（「测试」）/ hidden（不出按钮，界面自己调）
     confirm: str = ""                # 点之前要玩家确认的话；空着 = 不问
     sim: bool = True                 # 要不要模拟程序：要的话模拟程序没准备好（没下载、在准备、在热身、没接上）时不能开
     anytime: bool = False            # 模拟程序什么样都能开（没下载、在下载、在准备、在热身）：导出排查包——模拟程序出问题时正要用它
@@ -33,11 +33,25 @@ class Feature:
 
 MAZE = Feature("maze", "黎明界迷宫", "照排队表一局一局打；不勾「使用门票」只打一局，走到最终首领跟前停下",
                "tools/maze.py", group="main")
+# 「扫描角色和练度」那一栏（2026-12-06 用户定：单独一栏，放在「统计」上面；完整扫描、继续扫描、各项单独扫）。
+# 写进那一栏上面选中的练度（多账号一个账号一份，见 longniang_pcr/account/profiles.py）。说明是按钮上悬停时出的提示
+SCANS: list[Feature] = [
+    Feature("scan", "完整扫描", "从头扫四项：角色练度、公主骑士强化、★5 特别装备、阿尔法强化（三百个角色大约半小时）。"
+            "游戏先停在「角色」列表或者某个角色的强化页", "tools/scan.py", group="scan"),
+    Feature("scan_continue", "继续扫描", "上一次扫到一半停下了：从停下的地方接着扫，读过的不重读、写好的不重写", "tools/scan.py",
+            args=("--continue",), group="scan"),
+    Feature("scan_units", "角色练度", "只扫角色练度（等级、品级、好感度、星级、专武；技能按等级、装备按同品级），别的三项不动。"
+            "游戏先停在「角色」列表或者某个角色的强化页", "tools/scan.py", args=("--units",), group="scan"),
+    Feature("scan_knight", "公主骑士强化", "只读公主骑士强化（属性等级、属性技能、大师技能、职能精通），别的不动。游戏先停在某个角色的强化页",
+            "tools/scan.py", args=("--knight",), group="scan"),
+    Feature("scan_ex5", "特别装备", "只读仓库里的 ★5 特别装备，别的不动。游戏先停在底下有导航栏的页面", "tools/scan.py", args=("--ex5",), group="scan"),
+    Feature("scan_alpha", "阿尔法强化", "只读黎明界的阿尔法强化，别的不动。游戏先停在底下有导航栏的页面", "tools/scan.py", args=("--alpha",),
+            group="scan"),
+]
 OTHERS: list[Feature] = [                       # 「其他」那一栏只有按钮，不带说明
-    Feature("scan", "扫描角色和练度", "", "tools/scan.py"),
     Feature("export", "导出排查包", "", "tools/export_report.py", sim=False, anytime=True),   # 2026-12-06：没下载模拟程序时也要能导
     Feature("reset", "恢复初始状态", "", "tools/reset.py", sim=False,
-            confirm="恢复初始状态会删掉这台电脑上工具自己存的东西：界面记住的选择、运行记录和截图、边打边学的头像、扫描写的账号数据、公会成绩。\n\n"
+            confirm="恢复初始状态会删掉这台电脑上工具自己存的东西：界面记住的选择、运行记录和截图、边打边学的头像、扫描写的账号数据（所有练度）、公会成绩。\n\n"
                     "游戏、模拟器、PCRCalculator 和这个项目的代码都不动。删了就找不回来，确定吗？"),
 ]
 
@@ -64,7 +78,7 @@ def test_items(root: Path = ROOT) -> list[Feature]:
 
 def all_features(root: Path = ROOT) -> dict[str, Feature]:
     """现在能用的功能：脚本文件在的才算。"""
-    feats = [MAZE] + OTHERS + [FIRST, UPDATE] + test_items(root)
+    feats = [MAZE] + SCANS + OTHERS + [FIRST, UPDATE] + test_items(root)
     return {f.key: f for f in feats if (root / f.script).is_file()}
 
 
