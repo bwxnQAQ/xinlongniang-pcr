@@ -21,6 +21,7 @@ from longniang_pcr.ops import ocr
 from longniang_pcr.maze import guilds as GD
 from longniang_pcr.ops import hands as HD
 from longniang_pcr.ui import notify as NT
+from longniang_pcr import sizes as SZ
 from longniang_pcr.ops.device.device import Device, DeviceError
 from longniang_pcr.ops.faces import FaceBook
 from longniang_pcr.ops.human import LATE_MS, Human, HumanParams
@@ -108,7 +109,7 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
     except SimDown as e:
         log.say(f"  × 模拟程序热身没做完：{e}")
         if sim.net is not None and sim.net.files:
-            log.say(f"    这一次已经下好的（{sim.net.files} 个文件，{sim.net.bytes / 1e6:.0f} MB）存在电脑上了，下次不用再下。")
+            log.say(f"    这一次已经下好的（{sim.net.files} 个文件，{SZ.mb(sim.net.bytes)} MB）存在电脑上了，下次不用再下。")
         sim.close()
         return None
     if not ok:

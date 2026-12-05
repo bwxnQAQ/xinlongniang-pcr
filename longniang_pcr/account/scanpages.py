@@ -1,4 +1,5 @@
-"""扫描角色和练度 · 翻页签：一个角色的四个页签（才能开花、专用装备、技能强化、装备），和账号级的「公主骑士强化」四页。
+"""扫描角色和练度 · 翻页签：一个角色的页签（才能开花、专用装备，完整扫描再加技能强化、装备），和账号级的「公主骑士强化」四页。
+2026-12-06 起扫描只看才能开花、专用装备两页（快速扫描，用户定）：技能等级按角色等级算，装备每个品级只看第一个角色的（见 scan.py）。
 
 只做「点页签 / 拖技能名单 / 点对话框里的属性页签和关闭」这几种动作；带「强化」「装备」「扭蛋」的按钮一个都不碰。
 页签和对话框里的东西都是先读到字、位置也对，才点那几个字（scanread.find_text），不按死坐标点：
@@ -48,6 +49,10 @@ EX_ROWS = 3                                       # 列表里完整看得见的�
 EX_MAX = 600                                      # ★5 特别装备最多读这么多件（防止一直读下去）
 EX_DRAG_MOVE = 272                                # 特别装备列表拖一下（按住再抬手）平常挪这么多像素（2026-12-04 真机量了三次都是 272～274）
 LOOKS = 5                                         # 点了以后最多看这么多次，等页面换过来
+# 快速扫描（2026-12-06 起扫描都这样）：只看才能开花、专用装备两页，从现在这一页开始，看完停在另一页上——点 ▶ 换角色时还是那一页，
+# 下一个角色就从它开始，每个角色只点一次页签。专用装备页、★6 角色的才能开花页没有名字横条：主流程照左下角的头像认人，
+# 才能开花页上的全名（每个角色都会读到）再核对一遍。要看装备的角色（这个品级的第一个）最后再点一下「装备」。
+FAST_ORDER = {"star": ("star", "ue"), "ue": ("ue", "star")}
 
 
 def blank_unused(norm: np.ndarray) -> np.ndarray:
@@ -103,10 +108,17 @@ class Pages:
             cur = self.look(unit_page=True)
         return None
 
-    def unit(self) -> dict[str, Any]:
-        """把现在这个角色的四个页签读一遍。读不到的项不在结果里（或者是 None）。"""
+    def unit(self, fast: bool = False, equip: bool = False) -> dict[str, Any]:
+        """把现在这个角色的页签读一遍。读不到的项不在结果里（或者是 None）。
+        fast：快速扫描，只看才能开花、专用装备（见 FAST_ORDER）；equip：再看「装备」（这个品级第一个角色，同品级的都按它算）。"""
         cur = self.look(unit_page=True)
-        order = TAB_ORDER.get(R.which_tab(cur[2]) or "", TAB_ORDER["equip"])
+        now = R.which_tab(cur[2]) or ""
+        if not fast:
+            order = TAB_ORDER.get(now, TAB_ORDER["equip"])
+        elif equip and now == "equip":                  # 已经停在「装备」上：先读它，再去另外两页
+            order = ("equip", "star", "ue")
+        else:
+            order = FAST_ORDER.get(now, FAST_ORDER["star"]) + (("equip",) if equip else ())
         out: dict[str, Any] = {"header": R.header(cur[2]), "missed": []}
         self.views = {}                                   # 这个角色每个页签读的时候的画面和读到的字（主流程挑着留样本）
         for tab in order:

@@ -50,6 +50,7 @@ DIRS = ("longniang_pcr", "tools", "assets", "data")       # 这几个文件夹�
 SKIP = ("tools/dev/", "data/learned/", "data/account", "data/gamedata/")    # 这些是你的 / 开发用的，不动
 ONLY_IF_MISSING = ("config/settings.json",)               # 你可能改过：只在没有的时候补一份
 PROGRESS_MARK = "::进度:: "                                # 告诉界面「换好了」（和 longniang_pcr/ui/console.py 的一样）
+MB = 1024 * 1024                                          # 大小按 1024 算，和 Windows 一样（longniang_pcr/sizes.py；这个脚本不导入那个包）
 MAX_ZIP = 300 << 20
 MAX_FILES = 5000
 MAX_UNPACK = 800 << 20
@@ -446,10 +447,10 @@ def run(args: list[str], net: Net | None = None, root: Path = ROOT, rt: Path | N
             mark = done * 4 // total if total else done >> 22          # 每 25%（不知道总大小就每 4 MB）说一次
             if mark != step[0]:
                 step[0] = mark
-                say(f"    已下载 {done / 1e6:.1f} MB" + (f"（{done * 100 // total}%）" if total else ""))
+                say(f"    已下载 {done / MB:.1f} MB" + (f"（{done * 100 // total}%）" if total else ""))
 
         size = net.download(zip_url(net, tag), work / "new.zip", progress)
-        say(f"  下载好了（{size / 1e6:.1f} MB），检查一遍……")
+        say(f"  下载好了（{size / MB:.1f} MB），检查一遍……")
         pkg = unpack(work / "new.zip", work / "new")
         ver = check_package(pkg, want, have)
         put, stale = plan(pkg, root)

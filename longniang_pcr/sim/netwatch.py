@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from longniang_pcr import sizes as SZ
+
 GOT = re.compile(r"file (\S+) downloaded from \S+ in (\d+)ms, bytes=(\d+)")
 GAVE_UP = re.compile(r"file (\S+) download failed from ")
 TRY_FAILED = re.compile(r"download attempt \d+/\d+ failed for ")
@@ -133,14 +135,14 @@ class NetWatch:
         return self.clock() - self.last
 
     def summary(self) -> dict[str, Any]:
-        return {"files": self.files, "mb": round(self.bytes / 1e6, 1), "tries_failed": self.tries_failed,
+        return {"files": self.files, "mb": float(SZ.mb(self.bytes, 1)), "tries_failed": self.tries_failed,
                 "gave_up": self.gave_up, "why": self.why}
 
     def brief(self) -> str:
         """一句话：下了多少、失败了几次（没下过东西是空串）。"""
         if not self.files and not self.tries_failed:
             return ""
-        out = f"下载战斗资源 {self.files} 个（{self.bytes / 1e6:.0f} MB）"
+        out = f"下载战斗资源 {self.files} 个（{SZ.mb(self.bytes)} MB）"
         if self.tries_failed:
             out += f"，失败重试 {self.tries_failed} 次（最近一次：{self.why}）"
         return out

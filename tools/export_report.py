@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from longniang_pcr import config, paths  # noqa: E402
 from longniang_pcr.ui import console, runlog
+from longniang_pcr import sizes as SZ  # noqa: E402
 
 LAPS = 3                    # 装最近几局
 LAST_SHOTS = 40             # 最近一局：最后这么多张截图都装
@@ -188,7 +189,7 @@ def build(root: Path | None = None, out: Path | None = None, laps: int = LAPS, m
             if p.stat().st_size <= SMALL_MB * 1024 * 1024:
                 add(p, f"learned/{p.name}")
             else:
-                big.append(f"{p.name}（{p.stat().st_size / 1e6:.1f} MB，没装）")
+                big.append(f"{p.name}（{SZ.mb(p.stat().st_size, 1)} MB，没装）")
         info = env_info(root)
         info.update(laps=[lap.name for lap in lap_dirs], shots=counts["shots"], shots_skipped=skipped, big_files=big)
         z.writestr("环境信息.json", json.dumps(info, ensure_ascii=False, indent=1))
@@ -206,7 +207,7 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"  × 没打成：{type(e).__name__}: {e}")
         return 1
-    print(f"  ✓ 打好了：{target}（{target.stat().st_size / 1e6:.1f} MB）")
+    print(f"  ✓ 打好了：{target}（{SZ.mb(target.stat().st_size, 1)} MB）")
     print("  提醒：里面有游戏截图（看得到角色和玩家名字）和项目文件夹的路径，发给别人之前知道一下。")
     try:
         os.startfile(str(target.parent))             # noqa: S606  打开那个文件夹，方便拿文件（只在 Windows 上有）

@@ -125,7 +125,9 @@ def wipe(path: Path) -> list[Path]:
 
 
 def human(size: int) -> str:
-    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.1f} MB" if size >= 1e5 else f"{size / 1e3:.0f} KB"
+    """按 1024 算，和 Windows 资源管理器一样（longniang_pcr/sizes.py 同样的写法；这个脚本不导入那个包）。"""
+    kb, mb, gb = 1024, 1024 ** 2, 1024 ** 3
+    return f"{size / gb:.1f} GB" if size >= gb else f"{size / mb:.1f} MB" if size >= 100 * kb else f"{size / kb:.0f} KB"
 
 
 def ask_no(prompt: str) -> bool:

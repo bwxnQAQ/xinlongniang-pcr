@@ -2,7 +2,9 @@
 怎么扫见 longniang_pcr/account/scan.py，怎么转成账号数据见 longniang_pcr/account/convert.py。
 
 请先把游戏停在「角色」列表（角色一览），或者某个角色的「角色强化」页。只翻页签、换角色、看强化详情。
-命令行：python tools/scan.py [--quick 只读等级品级好感度] [--account 只试公主骑士强化那一段] [数字 = 最多读几个角色，试的时候用]
+2026-12-06 起扫描都是快速扫描（用户定）：每个角色只翻才能开花、专用装备两页；技能等级按角色等级写，装备每个品级只看第一个角色、同品级的都按它写。
+命令行：python tools/scan.py [--full 完整扫描：四个页签都翻（技能、装备一个个读，慢二十多分钟）] [--quick 只读等级品级好感度]
+        [--account 只试公主骑士强化那一段] [数字 = 最多读几个角色，试的时候用]
         [--alpha-all 阿尔法强化按全部点满写] [--alpha 只读阿尔法强化]
 阿尔法强化（黎明界的强化树）要扫描自己去读（2026-12-02 用户定：不问）；那一页还没有样本截图、还读不出来，读出来之前沿用上一份。
 """
@@ -83,6 +85,7 @@ def main() -> int:
     log.brief = not bool(cfg.get("detail_output", False))
     log.say("")
     quick = "--quick" in sys.argv[1:]
+    fast = "--full" not in sys.argv[1:]          # 快速扫描（2026-12-06 起都这样）；--full 是开发时核对用的完整扫描
     limit = next((int(a) for a in sys.argv[1:] if a.isdigit()), scan.MAX_CHARS)
     alpha_all: bool | None = True if ("--alpha-all" in sys.argv[1:] or (cfg.get("account") or {}).get("alpha_all")) else None
     log.say("  新龙娘pcr · 扫描角色和练度")
@@ -94,8 +97,16 @@ def main() -> int:
         log.say("  分解、卸下、强化、上限解锁、装备、一键分解、锁都不碰。请先把游戏停在底下有导航栏的页面。")
     elif quick:
         log.say("  到「角色强化」页一个一个往后翻，读每个角色的名字、头像、等级、品级、好感度。只点列表里的第一张卡和右边的 ▶，别的都不碰。")
+    elif fast:
+        log.say("  到「角色强化」页一个一个往后翻：每个角色读等级、品级、好感度，再翻右边的「才能开花」「专用装备」读星级、专武；")
+        log.say("  技能等级按角色等级算；装备每个品级只看第一个角色的，同品级的都按它算（技能没升满、装备和那个角色不一样的角色，模拟会偏乐观）。")
+        log.say("  再进底下的「强化」读公主骑士强化：属性等级、属性技能（树从上到下看一遍 + 强化详情对账）、大师技能（看「任务」里写的个数）、")
+        log.say("  职能精通（八个职能每个槽都点开看）。只翻页签、拖图、看说明和强化详情，任何强化 / 装备 / 购买 / 扭蛋的按钮都不碰。")
+        log.say("  接着去「道具 → 特别装备」读仓库里全部 ★5 特别装备（筛成只看 ★5，一件一件看名字和副属性，分解、装备这些按钮都不碰）。")
+        log.say("  三百个角色大约半小时，中途可以随时停，停了这一次就不写账号数据。")
+        log.say("  最后再去黎明界读「阿尔法强化」（只拖图看颜色），读完停在迷宫首页。")
     else:
-        log.say("  到「角色强化」页一个一个往后翻：每个角色读等级、品级、好感度，再翻右边四个页签读星级、专武、技能等级、装备；")
+        log.say("  完整扫描：到「角色强化」页一个一个往后翻：每个角色读等级、品级、好感度，再翻右边四个页签读星级、专武、技能等级、装备；")
         log.say("  再进底下的「强化」读公主骑士强化：属性等级、属性技能（树从上到下看一遍 + 强化详情对账）、大师技能（看「任务」里写的个数）、")
         log.say("  职能精通（八个职能每个槽都点开看）。只翻页签、拖图、看说明和强化详情，任何强化 / 装备 / 购买 / 扭蛋的按钮都不碰。")
         log.say("  接着去「道具 → 特别装备」读仓库里全部 ★5 特别装备（筛成只看 ★5，一件一件看名字和副属性，分解、装备这些按钮都不碰）。")
@@ -134,7 +145,7 @@ def main() -> int:
                 save_progress(cache)
 
         sc = scan.Scan(dev, PageBook(paths.PROJECT_ROOT / "assets" / "pages"), human, log, stop, faces, units,
-                       max_chars=limit, full=not quick, account=not quick, cache=cache, on_unit=keep, gd=gd)
+                       max_chars=limit, full=not quick, account=not quick, cache=cache, on_unit=keep, gd=gd, fast=fast)
         if "--ex5" in sys.argv[1:]:              # 只试特别装备那一段：读出来了就只改账号数据里的这一项
             res = sc.run_ex5()
             items = [x.to_dict() for x in ((res.ex5 or {}).get("items") or []) if x.id is not None]
@@ -177,6 +188,12 @@ def main() -> int:
         log.say(f"  一共看了 {len(res.seen)} 个角色，认出 {len(res.seen) - len(res.unknown)} 个，点了 {res.taps} 下，用时 {res.seconds / 60:.1f} 分钟。")
         if res.unknown:
             log.say(f"  没认出来的 {len(res.unknown)} 个（画面存在记录文件夹里）：" + "、".join(s.text or "？" for s in res.unknown[:10]))
+        if fast and not quick:
+            log.say("  技能等级都按各自的角色等级写了。")
+            for rank, (who, eq) in sorted(res.equip_ref.items(), reverse=True):
+                n = sum(1 for s in res.seen if s.uid is not None and s.rank == rank)
+                text = "".join("·" if e is None else str(e) for e in eq)
+                log.say(f"  装备：品级 {rank} 看了「{who}」的（{text}），这个品级的 {n} 个角色都按它写。")
         if not res.done:
             log.say("  ! 没有转完一圈，这一次不写账号数据（只读了一半的话，没读到的会被当成没有）。")
             return 1

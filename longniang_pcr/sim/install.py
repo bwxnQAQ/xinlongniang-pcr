@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from longniang_pcr import paths
+from longniang_pcr import sizes as SZ
 
 REPO = "cc004/PCRCalculator"
 SOURCE_URL = f"https://github.com/{REPO}"
@@ -492,7 +493,7 @@ def ensure_rainbow(server: Path, tag: str, progress: Callable[[int, int], None] 
         part.unlink(missing_ok=True)
         raise OSError(f"没能补上模拟程序反哈希用的对照表（{url}）：{e}") from None
     part.replace(out)
-    return f"从官方仓库（{tag}）补上了模拟程序反哈希用的对照表（{got / 1e6:.0f} MB）"
+    return f"从官方仓库（{tag}）补上了模拟程序反哈希用的对照表（{SZ.mb(got)} MB）"
 
 
 # ---------------------------------------------------------------- 体检

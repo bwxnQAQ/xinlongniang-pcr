@@ -2,8 +2,11 @@
 写成账号数据（PCRCalculator 的字段，data/account.json；怎么转见 convert.py）。
 
 走法（和 V1.14 的「读角色」一样）：角色一览 → 点第一张卡 → 「角色强化」页 → 读完点右边的 ▶ 换下一个角色，一直点到又回到第一个为止。
-每个角色：横条上的本名、左下角的头像、等级、品级、好感度；带页签的扫描（full）再把右边的四个页签翻一遍——
-才能开花（带版本的全名、星级）、专用装备（专武 1 等级）、技能强化（UB、技能 1、技能 2、EX 的等级）、装备（六个格子的强化星数）。
+每个角色：横条上的本名、左下角的头像、等级、品级、好感度；带页签的扫描（full）再翻右边的页签——
+才能开花（带版本的全名、星级）、专用装备（专武 1 等级）；完整扫描（--full）再加技能强化（UB、技能 1、技能 2、EX 的等级）、装备（六个格子的强化星数）。
+快速扫描（fast，2026-12-06 用户定：扫描都换成这个）：技能等级按角色等级写；装备每个品级只看第一个角色的，同品级的都按它写。
+这样每个角色只点一次页签，三百个角色约省二十多分钟（照 12-05 一位玩家的扫描记录量的）。专用装备页、★6 角色的才能开花页上没有名字横条，
+停在这两页上换过来的角色照左下角的头像认，才能开花页上的全名再核对。
 转完一圈以后（account）进底下的「强化」，读公主骑士强化四页，再回「角色」。怎么读每一页见 scanread.py，怎么翻见 scanpages.py。
 
 **只点这几样**：列表里的第一张卡、右边的 ▶、页签、技能名单上拖一下、强化详情和它里面的属性页签、关闭、底下的「强化」「角色」。
@@ -31,7 +34,7 @@ from longniang_pcr.account import scanread as R
 from longniang_pcr.ops.faces import FaceBook
 from longniang_pcr.ops.names import NameBook, norm_text
 from longniang_pcr.ops.runner import Halt
-from longniang_pcr.account.scanpages import Pages, blank_unused
+from longniang_pcr.account.scanpages import SKILL_KEYS, Pages, blank_unused
 from longniang_pcr.ops.vision import cards as CD
 from longniang_pcr.ops.vision.pages import NORM_H, NORM_W, PageBook, to_norm
 
@@ -147,6 +150,7 @@ class ScanResult:
     seen: list[Seen] = field(default_factory=list)
     taps: int = 0
     seconds: float = 0.0
+    equip_ref: dict[int, tuple[str, list[int | None]]] = field(default_factory=dict)   # 快速扫描：品级 → (看了谁的装备, 六个格子)
     knight: dict[str, Any] | None = None     # 公主骑士强化四页读到的（scanpages.Pages.knight）；没读是 None
     alpha: Any = None                        # 阿尔法强化（alpha.AlphaRead）；没读是 None
     ex5: dict[str, Any] | None = None        # 仓库里的 ★5 特别装备（scanpages.Pages.ex5 的结果）；没读是 None
@@ -157,14 +161,19 @@ class ScanResult:
 
 
 class Scan:
+    fast = False                                 # 快速扫描（见 __init__）；自测里用 __new__ 做出来的没有调 __init__，照不快的算
+    ref_now = False                              # 快速扫描：这个角色的装备成了这个品级的标准（记录里写一句）
+
     def __init__(self, dev: Any, book: PageBook, human: Any, log: Any, stop: Any, faces: FaceBook, units: dict[int, Unit],
                  max_chars: int = MAX_CHARS, full: bool = False, account: bool = False,
-                 cache: dict[int, dict[str, Any]] | None = None, on_unit: Any = None, gd: Any = None):
-        """full：每个角色再把才能开花、专用装备、技能强化、装备四个页签读一遍；account：最后读公主骑士强化的四页。
+                 cache: dict[int, dict[str, Any]] | None = None, on_unit: Any = None, gd: Any = None, fast: bool = False):
+        """full：每个角色再翻页签（才能开花、专用装备、技能强化、装备四个）；fast（和 full 一起给）：只翻才能开花、专用装备，
+        技能等级按角色等级写，装备每个品级只看第一个角色、同品级的都按它写；account：最后读公主骑士强化的四页。
         cache：这一轮前面（上一次中途停下之前）已经读过页签的角色 {编号: 读到的}，再碰到就不重翻页签；on_unit(Seen)：每读完一个角色叫一次。"""
         self.cache, self.on_unit = dict(cache or {}), on_unit
         self.dev, self.book, self.human, self.log, self.stop, self.faces, self.units = dev, book, human, log, stop, faces, units
         self.full, self.account = full, account
+        self.fast = fast and full
         self.gd = gd                                     # 游戏资料：读 ★5 特别装备时认名字、对词条用（没给就不读特别装备）
         self.pages = Pages(self._shot, self._tap_any, self._swipe, stop.sleep, log)
         self.sampled: dict[str, int] = {}
@@ -247,6 +256,7 @@ class Scan:
             img = self._shot()
             norm = to_norm(img)
             extent = banner_extent(norm)
+            plain, icon = False, None            # plain：快速扫描停在没有名字横条的页上（专用装备页、★6 角色的才能开花页），照头像认人
             if extent is None:                   # 不是「角色强化」页（或者被什么盖住了）：只有还没进去、而且在列表上，才点第一张卡
                 title = self._title(img)
                 if "览" in title and not entered and not tapped_first:
@@ -255,7 +265,11 @@ class Scan:
                     self.stop.sleep(1.2)
                     tapped_first, bad = True, 0
                     continue
-                if (entered or "强化" in title) and self.full and switched < 2 and R.which_tab(R.clean(ocr.read_items(blank_unused(norm)))) in ("star", "ue"):
+                if self.fast and (entered or "强化" in title) and "览" not in title:
+                    icon = CD.locate_card(self.book, norm, *ICON)
+                    plain = icon is not None and icon["fp"] is not None
+            if extent is None and not plain:
+                if (entered or "强化" in title) and self.full and not self.fast and switched < 2 and R.which_tab(R.clean(ocr.read_items(blank_unused(norm)))) in ("star", "ue"):
                     # 有两种页面上没有名字横条：能开六星的角色的才能开花页（那里是三个记忆碎片的格子）、专用装备页（那里是专武的图标）。
                     # 换到「装备」页签（一定有横条）再认人
                     self._tap_any(R.TAB_BOX["equip"], "页签「装备」（这一页没有名字横条，换一页认人）")
@@ -269,7 +283,10 @@ class Scan:
                 where = "读到一半回到了角色列表" if ("览" in title and entered) else "名字的横条找不到了：不是「角色强化」页，或者有东西盖在上面"
                 self._halt(img, f"{where}，停下。请把游戏停在「角色」列表或者某个角色的强化页再来")
             entered, switched = True, 0
-            base, icon = self._read(img, norm, extent)
+            if plain:
+                base, self.text = "", ""
+            else:
+                base, icon = self._read(img, norm, extent)
             if icon is None or icon["fp"] is None:
                 bad += 1
                 if bad <= 4:
@@ -277,7 +294,7 @@ class Scan:
                     continue
                 self._halt(img, "「角色强化」页上左下角的头像没找到，停下（画面已存下来）")
             fp = icon["fp"]
-            if not base and noname < 3:          # 名字没读出来：多半是换角色的过渡还没完，等一下再读几次
+            if not base and not plain and noname < 3:       # 名字没读出来：多半是换角色的过渡还没完，等一下再读几次
                 noname += 1
                 last = None
                 self.stop.sleep(0.35)
@@ -382,6 +399,7 @@ class Scan:
         s = Seen(uid, self.text, how, read_number(img, LEVEL_BOX, "level"), read_number(img, RANK_BOX, "rank"), read_number(img, LOVE_BOX, "love"))
         t0, looks0, ocr0, shots0, shot0 = time.perf_counter(), self.pages.looks, self.pages.ocr_ms, self.shots, self.shot_ms
         old = self.cache.get(uid) if uid is not None else None
+        self.ref_now = False
         if old is not None and not read_whole(old, self.units[uid]):
             old = None                           # 上一次这个角色有哪一项没读出来：这一次重翻一遍，不沿用
         if self.full and old is not None:        # 上一次停下之前读过这个角色的页签了：不重翻，沿用
@@ -406,7 +424,10 @@ class Scan:
                 sk = "/".join(str(s.skills.get(k, "？")) for k in ("UB", "技能1", "技能2", "EX"))
                 tail = "" if not s.missed else "　（页签沿用上一次读的）" if old is not None else f"　（没读成：{'、'.join(s.missed)}）"
                 ue = "没装" if s.ue1 == 0 else f"{q(s.ue1)}" + ("" if s.ue2 is None else f"+{'无' if s.ue2 < 0 else s.ue2}")
-                more = f"　★{q(s.rarity)}　专武 {ue}　技能 {sk}　装备 {eq}{tail}"
+                if self.fast:                    # 技能按等级、装备按同品级第一个角色的：只在看了装备的那个角色后面写一句
+                    more = f"　★{q(s.rarity)}　专武 {ue}" + (f"　装备 {eq}（品级 {s.rank} 的装备都按这个算）" if self.ref_now else "") + tail
+                else:
+                    more = f"　★{q(s.rarity)}　专武 {ue}　技能 {sk}　装备 {eq}{tail}"
             self.log.say(f"  [{n:3d}] {name}　等级 {s.level or '？'}　品级 {s.rank or '？'}　好感 {'？' if s.love is None else s.love}{more}")
             unread_run = 0
         else:
@@ -418,15 +439,17 @@ class Scan:
                 self._halt(img, f"连续 {UNREAD_RUN} 个角色都没认出来，不像是个别的问题，停下")
         self.log.event("scan_unit", n=n, unit=uid, how=how, text=s.text, level=s.level, rank=s.rank, love=s.love,
                        role=icon["role"], attr=icon["attr"], power=s.power, rarity=s.rarity, ue1=s.ue1, ue2=s.ue2, skills=s.skills, equip=s.equip,
-                       missed=s.missed,
+                       missed=s.missed, **({"equip_ref": self.ref_now} if self.fast else {}),
                        # 读页签这一段用了多久、整页读字几次共多少毫秒、截图几张共多少毫秒（查哪台电脑慢在哪）
                        secs=round(time.perf_counter() - t0, 2), looks=self.pages.looks - looks0, ocr_ms=round(self.pages.ocr_ms - ocr0),
                        shots=self.shots - shots0, shot_ms=round(self.shot_ms - shot0))
         return unread_run
 
     def _details(self, s: Seen, uid: int | None, how: str) -> tuple[int | None, str]:
-        """把这个角色的四个页签读一遍，记到 s 上。才能开花页上写着带版本的全名：读到了就按全名认人（比头像准）。"""
-        d = self.pages.unit()
+        """把这个角色的页签读一遍，记到 s 上。才能开花页上写着带版本的全名：读到了就按全名认人（比头像准）。
+        快速扫描：只读才能开花、专用装备；这个品级还没看过装备的（第一个）再读「装备」，同品级的以后都按它写；技能等级按角色等级写。"""
+        ref = self.out.equip_ref.get(s.rank) if self.fast and s.rank is not None else None
+        d = self.pages.unit(fast=True, equip=ref is None) if self.fast else self.pages.unit()
         h = d.get("header") or {}
         for key in ("level", "rank", "love"):
             lo, hi = LIMITS[key]
@@ -449,8 +472,18 @@ class Scan:
             s.ue2 = d["ue2"]
         elif unit is not None and unit.ue2 and s.ue1 is not None:
             s.ue2 = -1                           # 游戏资料里这个角色有专武 2，可页面上只有一个图标：还没做出来，记成没有
-        s.skills = {k: v for k, v in (d.get("skills") or {}).items() if 1 <= v <= 400}
-        s.equip = d.get("equip")
+        if self.fast:
+            s.skills = {k: s.level for k in SKILL_KEYS} if s.level is not None else {}
+            if ref is not None:
+                s.equip = list(ref[1])
+            else:
+                s.equip = d.get("equip")
+                if s.equip is not None and s.rank is not None and s.rank not in self.out.equip_ref:   # 这个品级第一个看了装备的：同品级的以后都按它写
+                    self.out.equip_ref[s.rank] = (unit.name if unit is not None else (s.text or "？"), list(s.equip))
+                    self.ref_now = True
+        else:
+            s.skills = {k: v for k, v in (d.get("skills") or {}).items() if 1 <= v <= 400}
+            s.equip = d.get("equip")
         self._samples(s, unit, d)
         return uid, how
 

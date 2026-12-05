@@ -19,6 +19,7 @@ from typing import Any, Callable
 from longniang_pcr import config, paths
 from longniang_pcr.account.store import Account
 from longniang_pcr.sim import install
+from longniang_pcr import sizes as SZ
 from longniang_pcr.sim.server import find_exe
 from longniang_pcr.sim.simulator import OFF, PREPARING, READY, SimDown, Simulator, cn_time_text
 
@@ -157,13 +158,13 @@ class SimKeeper:
                 self.warm = (done, total)
                 net = sim.net
                 if net is not None and net.files:
-                    self.warm_net = f"已下载资源 {net.files} 个（{net.bytes / 1e6:.0f} MB）"
+                    self.warm_net = f"已下载资源 {net.files} 个（{SZ.mb(net.bytes)} MB）"
                     if time.time() - logged[0] >= 60 and net.files != logged[1]:      # 模拟安装.log 里一分钟记一笔下载进度（排查用）
                         logged[:] = [time.time(), net.files]
                         self.log(f"  热身 {done}/{total} 场，{net.brief()}")
             ok = sim.warm_up(acc, difficulty, progress=prog, stop=lambda: self._stop_warm.is_set() or self._closing.is_set())
             if ok:
-                got = f"，这一次下载了 {sim.net.files} 个资源文件（{sim.net.bytes / 1e6:.0f} MB）" if sim.net is not None and sim.net.files else ""
+                got = f"，这一次下载了 {sim.net.files} 个资源文件（{SZ.mb(sim.net.bytes)} MB）" if sim.net is not None and sim.net.files else ""
                 self.note(f"  模拟程序热身好了（{time.time() - t0:.0f} 秒{got}）。")
                 if sim.warm_failed:
                     self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}），真用到时模拟程序会再下。")
@@ -226,7 +227,7 @@ class SimKeeper:
             rel = install.latest_release()
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"查不到 PCRCalculator 的发布页：{e}"}
-        return {"ok": True, "tag": rel.tag, "version": rel.version, "asset": rel.asset_name, "size_mb": round(rel.size / 1e6, 1),
+        return {"ok": True, "tag": rel.tag, "version": rel.version, "asset": rel.asset_name, "size_mb": SZ.mb(rel.size, 1),
                 "url": rel.asset_url, "source": install.SOURCE_URL, "license_name": install.LICENSE_NAME,
                 "license_url": install.LICENSE_URL.format(tag=rel.tag), "license": install.fetch_license(rel.tag)[:20000]}
 
@@ -244,7 +245,7 @@ class SimKeeper:
         tag = str(rel.get("tag") or "")
         found = install.find_local(install.import_dir(self.root))
         return {"ok": True, "dir": str(install.import_dir(self.root)), "page": install.SOURCE_URL + "/releases",
-                "asset": str(rel.get("asset_name") or ""), "size_mb": round(int(rel.get("size") or 0) / 1e6) if rel.get("size") else 0,
+                "asset": str(rel.get("asset_name") or ""), "size_mb": SZ.mb(int(rel.get("size") or 0)) if rel.get("size") else 0,
                 "license_name": install.LICENSE_NAME, "license_url": install.LICENSE_URL.format(tag=tag) if tag else install.SOURCE_URL,
                 "found": found.path.name if found is not None else ""}
 
@@ -305,7 +306,7 @@ class SimKeeper:
             else:
                 rel = install.latest_release()
                 self.phase = f"正在下载 PCRCalculator {rel.version}"
-                self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{rel.size / 1e6:.0f} MB）")
+                self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{SZ.mb(rel.size)} MB）")
                 lic = install.fetch_license(rel.tag)
                 folder = install.extracted(rel)
                 if folder is not None:                    # 上次下好、取出来了（体检没过）：直接再体检，不再下载一遍
@@ -313,7 +314,7 @@ class SimKeeper:
                 else:
                     t0 = time.time()
                     zp = install.download(rel, prog, stop=self._closing.is_set)
-                    self.log(f"  下载完了：{zp.stat().st_size / 1e6:.0f} MB，{time.time() - t0:.0f} 秒")
+                    self.log(f"  下载完了：{SZ.mb(zp.stat().st_size)} MB，{time.time() - t0:.0f} 秒")
                     self.phase = "正在取出模拟程序"
                     folder = install.extract_server(zp, rel, lic)
                     self.log(f"  取出来了：{folder}")
@@ -441,7 +442,7 @@ class SimKeeper:
             text = f"正在热身 {self.warm[0]}/{self.warm[1]} 场" + (f" · {self.warm_net}" if self.warm_net else "")
         elif self.job in FETCHING:
             d = self.download
-            text = self.phase + (f"（{d['done'] / 1e6:.0f}/{d['total'] / 1e6:.0f} MB）" if d["total"] else "")
+            text = self.phase + (f"（{SZ.mb(d['done'])}/{SZ.mb(d['total'])} MB）" if d["total"] else "")
         elif self.state == READY and st is not None:
             text = f"在：PCRCalculator {st.version or '？'}，" + self.warm_text(sim)
         return {"state": self.state, "text": text, "reason": self.reason, "job": self.job, "missing": self.missing, "auto": self.auto,
