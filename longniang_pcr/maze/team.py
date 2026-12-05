@@ -277,7 +277,8 @@ def _scan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
 def _plan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> None:
     """名单看全了：记下这一局现在有哪些人，问判断模块派谁（一场战斗的一次尝试只问一次），排出要点哪些卡。"""
     s, f = ctx.state, ctx.state.fight
-    # 同一个角色一张自己的、一张借来的（头像一样）：用自己的那张（练度照账号），借来的那张不点
+    # 同一个角色在名单上只有一张，要么是自己的、要么是借来的（2026-12-06 用户说的）；借来的按 NPC 版的练度算。
+    # 万一同一个角色认成了两张（不该有），用没见过借来图标的那张
     lent = {u: cid for _tab, _k, cid, u in ed.pool if u is not None and cid in ed.lent}
     own = {u: cid for _tab, _k, cid, u in ed.pool if u is not None and cid not in ed.lent}
     units = {**lent, **own}

@@ -24,7 +24,8 @@ UE2_SLOT = (432, 151)                            # 专用装备页：有两把�
 UE_TWO_LABEL_X = 260                             # 专武 1 图标下面的「等级370」：两把专武时在 x≈200，只有一把时在正中间（x≈300）
 EQUIP_GREY = 40                                  # 格子中间的平均饱和度低于这个 = 没有装备（「？」未开放 / 没穿）
 UE_ICON = (888, 212, 90, 76)                     # 专用装备页右边那个大图标的中间一块（x、y、宽、高；避开底下「等级370」那一条）
-UE_GREY = 40                                     # 这一块的平均饱和度低于这个 = 图标是灰的 = 还没装专武（2026-12-06 用户说的）。真机彩色图标约 99
+UE_GREY = 40                                     # 这一块的平均饱和度低于这个 = 图标是灰的 = 还没装专武（2026-12-06 用户说的）。真机彩色图标：混沌魔法书约 99、夏日骑士之剑约 67
+UE_ON_BUTTONS = ("一键强化", "解锁上限", "强化")   # 装了专武的页面底下才有的按钮（真机三张都是）；没出 / 没装的页面底下是「获取方法」「装备」
 STAR_ROW = (170, 428, 310, 40)                   # 才能开花页：人物脚下那一排大星星（x、y、宽、高；六星角色那种排法从 180 开始）
 PINK_STAR = 250                                  # 第六星的格子里粉红的像素到这个数算亮着（真机截图上 497；旁边的地面是 0）
 STAR_STEP = 49.5                                 # 一颗大星星占多宽（真机截图上 5 颗一共 247 像素）
@@ -146,7 +147,7 @@ def ue_icon_grey(norm: np.ndarray | None) -> bool | None:
 def ue_tab(items: list[Item], norm: np.ndarray | None = None) -> dict[str, Any]:
     """{"name": 专武名, "level": 等级（没读到 None）, "cap": 强化上限, "none": 这一页写着没有 / 没装}。
     等级没读出来时：页面上写着「今后登场」这类字，或者图标是灰的（给了 norm 才看），都算没装（none，等级记 0，带 "grey" 的是看图标定的）；
-    图标是彩色的却没读出等级，照旧算没读出来（None）。"""
+    图标是彩色的却没读出等级，照旧算没读出来（None）。底下有「强化」这几个按钮的是装了专武的页面，图标再淡也不算没装（颜色淡的专武图标不会被当成灰的）。"""
     panel = [it for it in items if it[1][0] >= PANEL_X and 130 <= it[1][1] <= 640]
     out: dict[str, Any] = {"name": "", "level": None, "cap": None, "none": False}
     for t, (x, y, _w, _h), _s in panel:
@@ -172,7 +173,8 @@ def ue_tab(items: list[Item], norm: np.ndarray | None = None) -> dict[str, Any]:
                 break
     text = "".join(t for t, _b, _s in panel)
     out["none"] = out["level"] is None and any(k in text for k in UE_NONE_WORDS)
-    if out["level"] is None and not out["none"] and ue_icon_grey(norm):
+    on = any(it[0].replace(" ", "") in UE_ON_BUTTONS and 530 <= it[1][1] <= 600 for it in panel)
+    if out["level"] is None and not out["none"] and not on and ue_icon_grey(norm):
         out["none"], out["grey"] = True, True
     return out
 

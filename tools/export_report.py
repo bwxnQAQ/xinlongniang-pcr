@@ -29,6 +29,8 @@ STOP_PER_GROUP = 2          # 同一次停下连着存的一串（几乎一样�
 SMALL_MB = 3.0              # data/learned 里比这个大的文件不装（头像库）
 BATTLES_TAIL = 400_000      # battles.jsonl 只装最后这么多字节
 OUT_DIR = "排查包"
+SAMPLE_TAG = "_scan_sample_"                         # 扫描时留的样本截图（每张是不同的画面）
+SAMPLE_ORDER = ("grey", "unread", "noue", "ue2", "notmax", "skills", "bare", "first")   # 样本按这个先后装：越靠前越要紧
 
 
 def shots_of(lap: Path) -> list[Path]:
@@ -36,12 +38,13 @@ def shots_of(lap: Path) -> list[Path]:
 
 
 def stop_shots(lap: Path) -> list[Path]:
-    """这一局里「为什么停下」的截图：停下、拿不准时另存的都是 PNG。连着存的一串（序号挨着）只留头尾，省地方。"""
+    """这一局里「为什么停下」的截图：停下、拿不准时另存的都是 PNG。连着存的一串（序号挨着）只留头尾，省地方。
+    扫描留的样本也是 PNG，可每张是不同的画面，不算在这里（见 sample_shots）。"""
     out: list[Path] = []
     group: list[Path] = []
     last_no = None
     for p in shots_of(lap):
-        if p.suffix.lower() != ".png":
+        if p.suffix.lower() != ".png" or SAMPLE_TAG in p.name:
             continue
         head = p.name.split("_", 1)[0]
         no = int(head) if head.isdigit() else None
@@ -54,8 +57,18 @@ def stop_shots(lap: Path) -> list[Path]:
     return out
 
 
+def sample_shots(lap: Path) -> list[Path]:
+    """扫描留的样本截图，全都要（一次扫描最多二十来张），按 SAMPLE_ORDER 排。
+    以前当成「停下」的一串只装头尾：2026-12-05 一次扫描留了 14 张样本，排查包里只有第 1 张和第 14 张。"""
+    def rank(p: Path) -> int:
+        tag = p.name.split(SAMPLE_TAG, 1)[1].rsplit("_", 1)[0]
+        return SAMPLE_ORDER.index(tag) if tag in SAMPLE_ORDER else len(SAMPLE_ORDER)
+    return sorted((p for p in shots_of(lap) if SAMPLE_TAG in p.name), key=lambda p: (rank(p), p.name))
+
+
 def ordered_shots(laps_newest_first: list[Path]) -> list[tuple[Path, Path]]:
-    """要装的截图，按要紧的程度排好（额度从前往后给）：先是每一局里「为什么停下」的（最新的一局在前），再是最近一局的最后几十张。"""
+    """要装的截图，按要紧的程度排好（额度从前往后给）：先是每一局里「为什么停下」的（最新的一局在前），再是最近一局的最后几十张，
+    最后是扫描留的样本（最新的一局在前）。"""
     out: list[tuple[Path, Path]] = []
     seen: set[Path] = set()
 
@@ -69,6 +82,8 @@ def ordered_shots(laps_newest_first: list[Path]) -> list[tuple[Path, Path]]:
         take(lap, list(reversed(stop_shots(lap))))               # 离结束越近的越先装
     if laps_newest_first:
         take(laps_newest_first[0], list(reversed(shots_of(laps_newest_first[0])[-LAST_SHOTS:])))
+    for lap in laps_newest_first:
+        take(lap, sample_shots(lap))
     return out
 
 

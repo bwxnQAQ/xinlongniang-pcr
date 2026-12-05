@@ -49,6 +49,7 @@ MAX_CHARS = 600
 UNREAD_RUN = 6                           # 连续这么多个角色都认不出来：不是个别的问题，停下
 SAME_FACE = 0.9
 DETAIL_KEYS = ("level", "rank", "love", "power", "rarity", "ue1", "ue2", "skills", "equip")     # 续扫时从上一次沿用的几项
+SAMPLES = {"first": 8, "grey": 4}        # 每种样本截图最多留几张（没写的两张）
 
 
 # ---------------------------------------------------------------- 名单（出自游戏资料）
@@ -455,7 +456,9 @@ class Scan:
 
     def _samples(self, s: Seen, unit: Unit | None, d: dict[str, Any]) -> None:
         """留样本：头两个角色的四个页签各留一张；以后碰到还没有样本的情况（有专武 2 的角色、没开花到顶的、技能没读全的、
-        有没穿的装备格）各留两张。画面和当时读到的字都存，下一版照着它们把没做的几项补上。"""
+        有没穿的装备格）各留两张。画面和当时读到的字都存，下一版照着它们把没做的几项补上。
+        专武页没读出等级的分三种各留各的：写着「今后登场」的（noue）、看图标定成没装的（grey，留四张，核对灰不灰用）、
+        什么也没定下来的（unread）。以前三种共用两张：前面的角色专武多半还没出，两张全给了「今后登场」，后两种一张也没留下。"""
         why = []
         if len(self.out.seen) < 2:
             why = [("first", t) for t in ("star", "ue", "skill", "equip")]
@@ -463,15 +466,16 @@ class Scan:
             why.append(("ue2", "ue"))
         if "stars" in d and not d.get("max"):
             why.append(("notmax", "star"))
-        if d.get("ue") is not None and d["ue"]["level"] is None:
-            why.append(("noue", "ue"))
+        ue = d.get("ue")
+        if ue is not None and ue["level"] is None:
+            why.append(("grey" if ue.get("grey") else "noue" if ue["none"] else "unread", "ue"))
         if len(s.skills) < 4:
             why.append(("skills", "skill"))
         if s.equip and any(e is None for e in (s.equip[1], s.equip[3], s.equip[5])):
             why.append(("bare", "equip"))
         for tag, tab in why:
             view = self.pages.views.get(tab)
-            if view is None or self.sampled.get(tag, 0) >= (8 if tag == "first" else 2):
+            if view is None or self.sampled.get(tag, 0) >= SAMPLES.get(tag, 2):
                 continue
             self.sampled[tag] = self.sampled.get(tag, 0) + 1
             name = self.log.shot(view[0], f"scan_sample_{tag}_{tab}", png=True)

@@ -207,7 +207,9 @@ def list_cards(book: PageBook, img: np.ndarray, boss: bool | None = None) -> lis
 
     不按固定格子找，而是找每张卡左上角的“等级”两个字——名单被滑动过也照样对得上。
     右上角的排序要是「等级」才行：选了别的（比如「战力」），那里写的就不是“等级”了。
-    公会借来的角色没有“等级”两个字：再按每张卡右下角的属性图标找一遍有卡的那几行（见 icon_rows）。
+    卡片上沿是轮流显示的（2026-12-06 两张真机截图对出来的）：一会儿每张卡左上角都写“等级 xxx”，一会儿有角标的卡（借来的图标、星星）
+    只显示右上角的角标、左上角不写“等级”。所以再按每张卡右下角的属性图标找一遍有卡的那几行（见 icon_rows）。
+    借来的图标也是一会儿有一会儿没有：这一眼没看见不等于不是借来的，认卡（是不是同一张）的时候不看它，见 maze/eyes.py 的 _cid。
     """
     norm = to_norm(img)
     if boss is None:
@@ -220,7 +222,7 @@ def list_cards(book: PageBook, img: np.ndarray, boss: bool | None = None) -> lis
         sel = any(abs(x - (cx + 20)) <= 30 and abs(y - (cy - 48)) <= 30 for x, y in checks)
         busy = any(abs(x - (cx - 23)) <= 30 and abs(y - (cy + 41)) <= 30 for x, y in tags)
         bs = borrow_score(book, norm, cx, cy)
-        lent = None if bs is None else True if bs >= BORROW_THR else (None if sel else False)   # 选中的卡对勾盖着右上角：看不清不算「不是」
+        lent = None if bs is None else True if bs >= BORROW_THR else (None if sel else False)   # 选中的卡对勾盖着右上角：看不清不算「不是」；没看见图标的 False 只说明「这一眼没看见」
         return _card(book, norm, cx, cy, selected=sel, busy=busy, borrowed=lent)
 
     found: list[Card] = []

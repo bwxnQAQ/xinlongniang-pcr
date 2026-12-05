@@ -144,8 +144,9 @@ class Eyes:
         self.book, self.faces, self.names, self.enemies = book, faces, names, enemies
         self.buttons = buttons or {}                 # 战斗按钮「开着」的样子（assets/pages/battle_buttons.npz）
         self.relic_table: dict[int, dict[str, Any]] = {}     # 遗物编号 → {名字, 系列, 标记}（判断模块的名单；判断模块连上以后填）
-        self._seen_cards: list[np.ndarray] = []      # 这一次编队里见过的卡（按头像指纹），下标就是 cid
-        self._seen_lent: list[bool | None] = []        # 同一个下标：这张卡是不是借来的（None = 还没看清过）
+        self._seen_cards: list[list[np.ndarray]] = []    # 这一次编队里见过的卡（按头像指纹，一张卡可以记几个样子），下标就是 cid
+        self._seen_lent: list[bool | None] = []        # 同一个下标：这张卡是不是借来的（见过一次「借来」图标就一直是；None = 还没看清过）
+        self._seen_unit: list[int | None] = []         # 同一个下标：认出来是哪个角色（没认出来是 None）
 
     def can_read(self) -> bool:
         """读字的组件能不能用。不能用时凡是要读字的都返回「没读出来」。"""
@@ -265,23 +266,44 @@ class Eyes:
     # ---------------------------------------------------------------- 队伍编组
     def team_reset(self) -> None:
         """开始一次新的编队：名单上的卡重新编号。"""
-        self._seen_cards, self._seen_lent = [], []
+        self._seen_cards, self._seen_lent, self._seen_unit = [], [], []
 
-    def _cid(self, fp: np.ndarray | None, lent: bool | None = None) -> int:
-        """同一张卡在这一次编队里的编号。同一个角色可能一张是自己的、一张是借来的（头像一样）：借没借都看清了又不一样，就是两张卡。"""
+    def _cid(self, fp: np.ndarray | None, lent: bool | None = None, unit: int | None = None, taken: Any = ()) -> int:
+        """同一张卡在这一次编队里的编号，按头像认。
+        同一个角色在名单上只有一张，要么是自己的、要么是借来的（2026-12-06 用户说的），所以不看借没借：
+        卡片上沿「等级」两个字和右上角的角标（借来的图标、星星）是轮流显示的，这一眼没看见借来的图标，不等于不是借来的
+        （2026-12-06 那两局：借来的伊莉亚（新年）读名单时看见了图标，回头去点时正好在显示等级，被当成了另一张卡，「找不到」，只上了 4 个人）。
+        - 头像最像的那一张（到 FP_SAME 才算），不是排在前面的第一张；
+        - 同一眼里的两张卡不会是同一张（taken：这一眼已经分出去的编号）；
+        - 两边都认出了是谁、却不是同一个角色：不是同一张；
+        - 头像这一眼不够像（被闪光、对勾、角标挡了一点），但认出了是谁：同一个角色只有一张，就是它，把这个样子也记下。"""
+        best, best_s = None, CD.FP_SAME
         if fp is not None:
             for i, known in enumerate(self._seen_cards):
-                if known is None or CD.same_card(fp, known) < CD.FP_SAME:
+                if i in taken or not known:
                     continue
-                had = self._seen_lent[i]
-                if had is not None and lent is not None and had != lent:
+                had = self._seen_unit[i]
+                if unit is not None and had is not None and had != unit:
                     continue
-                if had is None and lent is not None:
-                    self._seen_lent[i] = lent
-                return i
-        self._seen_cards.append(fp)
-        self._seen_lent.append(lent)
-        return len(self._seen_cards) - 1
+                sim = max(CD.same_card(fp, k) for k in known)
+                if sim >= best_s:
+                    best, best_s = i, sim
+        by_unit = False
+        if best is None and unit is not None:
+            best = next((i for i, u in enumerate(self._seen_unit) if u == unit and i not in taken), None)
+            by_unit = best is not None
+        if best is None:
+            self._seen_cards.append([fp] if fp is not None else [])
+            self._seen_lent.append(lent)
+            self._seen_unit.append(unit)
+            return len(self._seen_cards) - 1
+        if by_unit and fp is not None and len(self._seen_cards[best]) < 6:
+            self._seen_cards[best].append(fp)
+        if lent or self._seen_lent[best] is None:
+            self._seen_lent[best] = True if lent else lent
+        if self._seen_unit[best] is None:
+            self._seen_unit[best] = unit
+        return best
 
     def team(self, img: np.ndarray) -> TeamScreen:
         """「队伍编组」现在的样子。"""
@@ -297,10 +319,13 @@ class Eyes:
         out.tab = CD.active_tab(img, boss)
         out.members = [m.tap_box if m is not None else None for m in CD.member_cards(self.book, img)]
         cards = CD.list_cards(self.book, img, boss)
+        taken: set[int] = set()
         for c in cards:
             unit, _s = self.faces.identify(c.fp, c.role, c.attr)
-            cid = self._cid(c.fp, c.borrowed)
-            out.cards.append(ListCard(cid, unit, c.selected, c.busy, c.tap_box, c.cy, self._seen_lent[cid]))
+            cid = self._cid(c.fp, c.borrowed, unit, taken)
+            taken.add(cid)
+            out.cards.append(ListCard(cid, unit if unit is not None else self._seen_unit[cid], c.selected, c.busy, c.tap_box, c.cy,
+                                      self._seen_lent[cid]))
         last_y = max((c.cy for c in cards), default=0)
         out.row_full = sum(1 for c in cards if abs(c.cy - last_y) <= 6) >= CD.COLS
         out.one_screen = out.tab == "all" and len(cards) < CD.page_size(boss)
