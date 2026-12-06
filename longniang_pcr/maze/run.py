@@ -173,12 +173,18 @@ def intro(log: RunLog, opts: RunOptions, cfg: dict[str, Any]) -> None:
     if getattr(opts, "high_star", False):
         log.say("  选遗物奖励只选高星：遗物三选一只在星数最高的几件里挑，挑哪件还是判断模块定（星数看不出来的那次照平常选）。")
     if getattr(opts, "keep_team", False):
-        log.say("  普通战斗不换队：普通战斗第一次打时，队伍里已经有 5 个人就不换人、直接开打（快，但分数会低一些）；输了照常换队重打。极难、首领战照常换队。")
+        log.say("  普通战斗不换队：普通战斗第一次打时，队伍里已经有 5 个人就不换人、直接开打（分数会低一些，但快）；输了照常换队重打。极难、首领战照常换队。")
     picked = [f.metadata["label"] for f in opts.reroll_fields() if getattr(opts, f.name)]
     cap = mz["max_restarts_reroll"] if picked else mz["max_restarts"]
     log.say("  重开选项：" + ("、".join(picked) if picked else "一个都没勾") + f"；最多重开 {cap} 次（撤退重开不用门票）。")
     log.say(f"  判断时间：普通战斗、极难战斗和各种选择每次最多 {opts.think} 秒，首领战每次最多 {opts.boss_think} 秒（都按九成收手）；"
             f"性能档位：{PF.level_of(opts.perf)}。")
+    bg = opts.background_names()                 # 性能选项里四个后台提前算的勾（2026-12-07 用户定，默认都不勾）
+    on, off = [n for n, v in bg if v], [n for n, v in bg if not v]
+    if not on:
+        log.say("  后台提前算：四个都没勾（「更多选项 → 性能选项」里可以勾，勾了占用高一些），判断都在当场算。")
+    else:
+        log.say("  后台提前算：勾了 " + "、".join(on) + ("；没勾 " + "、".join(off) if off else "（四个都勾了，占用高一些）") + "。")
     log.say("  " + ("请把游戏停在「迷宫首页」，或者直接停在进行中那一局的地图上（勾了「接着打进行中的一局」）。" if opts.resume
                     else "请先把游戏停在「迷宫首页」。"))
 
@@ -322,6 +328,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
                                  else "! 读字的组件没装好，不照通用办法点，认不出就请你手动点"))
 
     cfg.setdefault("judge", {})["seconds"] = {**(cfg["judge"].get("seconds") or {}), **opts.judge_seconds()}   # 界面上的判断时间优先
+    cfg["judge"]["jobs"] = opts.background_jobs()          # 后台提前算的四种按性能选项里的勾来（没勾的不算）
     level = PF.level_of(opts.perf)
     ok, note = PF.apply(sim.status.pid, level)
     if level != PF.DEFAULT or not ok:
@@ -330,7 +337,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         log.say(f"    这一档同样的时间里算得少：想算得和高性能下一样细，判断时间要放到约 {PF.equivalent(opts.think, level):.0f} 秒、"
                 f"首领判断时间约 {PF.equivalent(opts.boss_think, level):.0f} 秒（现在是 {opts.think} / {opts.boss_think} 秒）。"
                 "每道选择题最少要算两百来场，时间给得太短会超时一些。")
-    log.event("perf", level=level, ok=ok, note=note, pid=sim.status.pid, judge_seconds=opts.judge_seconds())
+    log.event("perf", level=level, ok=ok, note=note, pid=sim.status.pid, judge_seconds=opts.judge_seconds(), jobs=opts.background_jobs())
     judge = Judge(sim, account, cfg, log)
     out, code, started = Outcome(), 0, time.time()
     judge_times: list[dict[str, Any]] = []

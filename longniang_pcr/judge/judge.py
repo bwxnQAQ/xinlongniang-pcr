@@ -10,6 +10,9 @@
   打输了要重打时：正常判断算完了就用它的结果；没算完就先用它目前找到的最好的那队打，重打的时候接着算（prepare_retry、_retry_answer）。
 都只通过模拟接入问 PCRCalculator，这里不看屏幕、不点游戏，也不算任何战斗数值。每类问题有时限（设置里的 judge.seconds），
 按时限的九成收手；等待的空闲时间在后台提前算接下来要打的关（结果记在同一份记账里，到问的时候直接接上）。
+后台提前算的四种各有一个开关（设置里 judge.jobs，见 JOBS；2026-12-07 用户定：放在「更多选项 → 性能选项」，迷宫里默认都不开）：
+retry = 战斗时跑正常判断（prepare_retry）、boss = 提前算首领（pre_boss）、marks = 提前算印记（pre_marks）、quests = 提前算关卡（precompute）。
+没开的那种不排进后台，到了当场判断；四种都没开就不起后台线程。
 
 几件只能近似的事（结果里写明，实机核对时看）：
 - 普通战斗认不出是哪一关：按这一层全部普通关卡里最难的几关找队（「通用队」），时间够再拿全部关卡验一遍。
@@ -58,6 +61,7 @@ BACKGROUND_STEPS = 40           # 一道题后台最多算这么多步
 PRE_MARK_SECONDS = 9.0          # 一个局面一共算这么久（实际算的时间，让开的不算）；当场答题是 4.5 秒、只量给的三个
 PRE_MARK_BASE = 4.5             # 其中找基准队用这么久（当场答题是 2.7 秒）
 MARK_TILE = tuple(P.MarkOption("random", 3, "talent", i) for i in range(1, 6))    # 连结印记格子给的是这五种里的三个（真机：「火属性的随机印记×3」）
+JOBS = ("retry", "boss", "marks", "quests")    # 后台提前算的四种（设置里 judge.jobs 各开不开；不写的算开，迷宫按「性能选项」里的勾传进来）
 
 
 def relic_star(r: Any) -> int:
@@ -78,6 +82,8 @@ class Judge:
         self.start_coins = int((cfg.get("maze") or {}).get("start_coins", 5000) or 0)
         self.boss_teams = max(1, int(jc.get("boss_teams", 3) or 3))
         self.background_on = bool(jc.get("background", True))
+        jobs = jc.get("jobs") or {}
+        self.jobs = {k: bool(jobs.get(k, True)) for k in JOBS}    # 后台提前算的四种各开不开（见 JOBS）
         self.root = Path(cfg.get("root") or ".")
         self.gd = None
         self.priors: Priors | None = None
@@ -108,7 +114,7 @@ class Judge:
             self.priors = Priors.load(self.root, self.gd, self.difficulty, self.account)
         self.hello = {"模拟": self.sim.status.state, "国服数据": self.sim.status.cn_version, "难度": self.difficulty,
                       "账号角色": len(self.account.units), "先验": "有" if (self.priors.full or self.priors.low) else "没有（按随便的顺序试）"}
-        if self.background_on:
+        if self.background_on and any(self.jobs.values()):     # 四种都没开：用不着后台线程
             self._thread = threading.Thread(target=self._background, name="judge-background", daemon=True)
             self._thread.start()
 
@@ -406,8 +412,9 @@ class Judge:
                           reason=lead + reason, seconds=round(time.time() - t0, 2), spare=spare, method=method)
 
     def prepare_retry(self, s: Any, single: bool = False) -> bool:
-        """战斗开始时：趁打的这段时间，后台接着找「万一输了换哪一队」（把这一次上的队也当成输过的）。"""
-        if not self.background_on or self.gd is None or not self.sim.ready or s.fight is None or not s.roster:
+        """战斗开始时：趁打的这段时间，后台接着找「万一输了换哪一队」（把这一次上的队也当成输过的）。
+        「战斗时跑正常判断」没开（jobs["retry"]）就不算，返回 False：万一输了，重打时照常当场快速判断。"""
+        if not self.background_on or not self.jobs["retry"] or self.gd is None or not self.sim.ready or s.fight is None or not s.roster:
             return False
         if any(not isinstance(r, int) for r in s.relics):
             return False
@@ -621,8 +628,9 @@ class Judge:
         """下一格是连结印记格子（2026-12-05 你要的）：趁道中，后台按现在的名单、遗物、金币、所在区域，
         把五个属性的随机印记 ×3 一起量一遍（量法和当场答题一样，时间给到 PRE_MARK_SECONDS），排在后台第一位
         （正在算的首领那一段先停下让它）。到了印记页面直接从给的三个里挑量出来最好的（见 _pre_mark_answer）。
-        同一个局面只算一次；局面变了就换成新的（只留最新的一个）。返回要说给你听的一句（开始算的时候），别的时候返回空串。"""
-        if not self.background_on or self.gd is None or not self.sim.ready or not s.roster:
+        同一个局面只算一次；局面变了就换成新的（只留最新的一个）。返回要说给你听的一句（开始算的时候），别的时候返回空串。
+        「提前算印记」没开（jobs["marks"]）就不算，到了印记页面当场判断。"""
+        if not self.background_on or not self.jobs["marks"] or self.gd is None or not self.sim.ready or not s.roster:
             return ""
         if any(not isinstance(r, int) for r in s.relics):
             return ""
@@ -719,8 +727,12 @@ class Judge:
 
     # ---------------------------------------------------------------- 空闲时提前算
     def precompute(self, s: Any, single: bool = False) -> None:
-        """名单、遗物、所在的层变了：后台按「接下来最可能问的」先后提前算（普通战斗的通用队、接下来的首领、这一层的极难）。"""
+        """名单、遗物、所在的层变了：后台按「接下来最可能问的」先后提前算（普通战斗的通用队、接下来的首领、这一层的极难）。
+        「提前算关卡」没开（jobs["quests"]）就不排这几道，只照平时一样把用不上了的停掉（打赢了的那一场战斗时的正常判断）。"""
         if not self.background_on or self.gd is None or not self.sim.ready or not s.roster:
+            return
+        if not self.jobs["quests"]:
+            self._submit([], front=False, replace=True)
             return
         if any(not isinstance(r, int) for r in s.relics):
             return
@@ -745,8 +757,9 @@ class Judge:
         排在后台第一位（有当场要答的题照样先让开；一次连着算 PRE_SLICE 秒就让后面的题也算一会儿）。打首领时直接用算好的。
         名单、遗物、金币变了：换成新局面接着算，上一个局面最好的几队带过去当起点（不从头找）。
         single = 只许一队（区域 3 首领勾了「第三层首领一队过不了就重开」）。首领是谁开局没看到就不算。
-        返回要说给你听的一句（这一层第一次开始算、或者算不了的时候），别的时候返回空串。"""
-        if not self.background_on or self.gd is None or not self.sim.ready or not s.roster:
+        返回要说给你听的一句（这一层第一次开始算、或者算不了的时候），别的时候返回空串。
+        「提前算首领」没开（jobs["boss"]）就不算，打首领时当场判断。"""
+        if not self.background_on or not self.jobs["boss"] or self.gd is None or not self.sim.ready or not s.roster:
             return ""
         if any(not isinstance(r, int) for r in s.relics):
             return ""

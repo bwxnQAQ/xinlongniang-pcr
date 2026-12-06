@@ -40,7 +40,7 @@ DEFAULTS: dict[str, Any] = {
     # 快速判断一律 5 秒（用户 2026-12-03 10:21：「快速判断是五秒」；原来是龙娘pcr2 的旧数 普通 3 / 首领 10）
     "judge": {"seconds": {"开局": 5, "普通战斗": 5, "极难战斗": 5, "首领战": 5, "选遗物": 5, "选人": 5, "印记": 5, "事件": 5},
               "boss_teams": 3,                           # 首领战最多派几队接力
-              "background": True},                       # 等待的空闲时间在后台提前算接下来要打的关
+              "background": True},                       # 总开关：等待的空闲时间在后台提前算。四种各开不开在迷宫「更多选项 → 性能选项」里勾（judge.jobs，默认都不勾）
     # PCRCalculator 的模拟程序。server_dir：它的 server 文件夹（或者装它的文件夹）；不写 = 首次设置时下载的那一份
     # persistent_data_path：它自己下载的游戏数据和资源放哪（不写 = 新龙娘pcr 运行目录里的 pcrcalc_data）
     "sim": {"server_dir": "", "port": 18200, "persistent_data_path": "", "ready_timeout": 900},

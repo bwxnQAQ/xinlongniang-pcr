@@ -136,19 +136,27 @@ function drawHero(){
   const m = menu.maze, hero = $('hero');
   queue = spec('queue').value.map(r => [r[0], r[1]]);
   const old = hero.querySelector('details.adv');
-  // 「使用门票」下面是「到多少分才结算」；「更多选项」从上到下：性能档位和判断时间（加换算那一行）→ 别的开关 → 选遗物只选高星和四个重开选项（2026-12-04 15:50 用户定）
-  const perf = m.specs.filter(s => s.group === 'perf');
-  const rest = m.specs.filter(s => s.kind === 'bool' && s.group === 'main' && s.key !== 'spend' && s.key !== 'resume');
-  const lower = m.specs.filter(s => s.kind === 'bool' && (s.group === 'pick' || s.group === 'reroll'));
+  // 「使用门票」下面是「到多少分才结算」；「更多选项」分三类（2026-12-07 02:07 用户定）：
+  // 基础选项（自动装备特别装备、换日 / 掉线后走回迷宫）→ 性能选项（性能档位、判断时间、换算两行、普通战斗不换队、四个后台提前算）→ 凹分选项（选遗物只选高星、四个重开）
+  const basic = m.specs.filter(s => s.kind === 'bool' && s.group === 'basic');
+  const perf = m.specs.filter(s => s.group === 'perf' && s.kind !== 'bool');
+  const perfBox = m.specs.filter(s => s.group === 'perf' && s.kind === 'bool');
+  const score = m.specs.filter(s => s.kind === 'bool' && (s.group === 'pick' || s.group === 'reroll'));
+  // 三类各自能收起（02:29 用户要的）：默认展开；重画时保持各自上一次的开 / 关
+  const was = {};
+  hero.querySelectorAll('details.ogroup').forEach(d => { was[d.dataset.g] = d.open; });
+  const group = (key, title, body) => '<details class="ogroup" data-g="' + key + '"' + (was[key] === false ? '' : ' open') + '>' +
+    '<summary class="ohead">' + esc(title) + '</summary>' + body + '</details>';
   hero.innerHTML = '<h2>' + esc(m.title) + '</h2>' +
     '<div class="queue" id="queue"></div>' +
     '<div class="optrow">' + checkHtml(spec('spend'), 'spend') + '</div>' +
     '<div class="optrow">' + numberHtml(spec('settle')) + '</div>' +
     '<details class="adv"' + (old && old.open ? ' open' : '') + '><summary>更多选项</summary>' +
-    '<div class="optrow perf">' + perf.map(s => s.kind === 'choice' ? choiceHtml(s, ' onchange="perfNote()"') : numberHtml(s, ' oninput="perfNote()"')).join('') + '</div>' +
-    '<div class="note perfnote" id="perfnote"></div>' +
-    '<div class="optrow">' + rest.map(s => checkHtml(s)).join('') + '</div>' +
-    '<div class="optrow reroll">' + lower.map(s => checkHtml(s)).join('') + '</div></details>' +
+    group('basic', '基础选项', '<div class="optrow">' + basic.map(s => checkHtml(s)).join('') + '</div>') +
+    group('perf', '性能选项', '<div class="optrow perf">' + perf.map(s => s.kind === 'choice' ? choiceHtml(s, ' onchange="perfNote()"') : numberHtml(s, ' oninput="perfNote()"')).join('') + '</div>' +
+      '<div class="note perfnote" id="perfnote"></div>' +
+      '<div class="optrow">' + perfBox.map(s => checkHtml(s)).join('') + '</div>') +
+    group('score', '凹分选项', '<div class="optrow">' + score.map(s => checkHtml(s)).join('') + '</div>') + '</details>' +
     '<div class="gorow"><button class="primary" data-key="maze" onclick="runMaze(false)"' + (m.ready ? '' : ' disabled') + '>开始</button>' +
     '<button class="ghost" data-key="maze" title="' + esc(spec('resume').note || spec('resume').label) + '" onclick="runMaze(true)"' + (m.ready ? '' : ' disabled') + '>接着打</button></div>';
   hero.style.display = '';
