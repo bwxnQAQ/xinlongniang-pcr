@@ -73,7 +73,22 @@ class AreaMap:
         return sorted(c for c, r in self.rows.items() if "extreme" in r.values())
 
     def nexts(self, col: int, ly: int, thr: float) -> list[int]:
-        return sorted(lb for (la, lb), s in self.edges.get(col, {}).items() if la == ly and s >= thr)
+        return sorted(lb for (la, lb), s in self.edges.get(col, {}).items() if la == ly and s >= thr and not self._crossed(col, la, lb, s, thr))
+
+    def _crossed(self, col: int, la: int, lb: int, s: float, thr: float) -> bool:
+        """这条线和一条得分更高的线交叉（一条往下斜、一条往上斜，叉成 X）：不算。游戏的地图上连线从来不交叉
+        （19 局排查包 1217 个得分里，两条交叉的线都过线的只有两次，都是区域 5 第 2 列：往上斜的 1.0 是真的，往下斜的 0.79、0.80 是假的——
+        真的那条从中间穿过、加上区域 5 背景里的紫色，把假的那条量高了；2026-12-06 排查包 145533 因此按假的线排了路线，走到跟前才发现过不去，少打一个极难）。
+        两条一样高就都留着（走到跟前看哪格发光）。"""
+        for (a2, b2), s2 in self.edges.get(col, {}).items():
+            if (a2 - la) * (b2 - lb) < 0 and s2 >= thr and s2 > s:
+                return True
+        return False
+
+    def crossed(self, thr: float) -> list[tuple[int, int, int, float]]:
+        """因为和更高的线交叉而不算的线：[(列, 这一列的行, 下一列的行, 得分)]——写进记录用。"""
+        return [(c, la, lb, s) for c, es in sorted(self.edges.items()) for (la, lb), s in sorted(es.items())
+                if s >= thr and self._crossed(c, la, lb, s, thr)]
 
     def describe(self, thr: float) -> list[str]:
         out = []
