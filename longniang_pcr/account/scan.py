@@ -565,9 +565,9 @@ class Scan:
             uid, how = full, "全名"
             s.uid, s.how = uid, how
         unit = self.units.get(uid) if uid is not None else None
-        if "stars" in d:                         # 数得出星星就按数的；数不出来、但写着「已开花至最高」的按这个角色的上限
-            top = 6 if (unit is not None and unit.six) else 5
-            s.rarity = d["stars"] if 1 <= d["stars"] <= 6 else (top if d.get("max") else None)
+        if "stars" in d:                         # 数得出星星就按数的；数不出来、但写着「已开花至最高」的按这个角色的上限；
+            top = 6 if (unit is not None and unit.six) else 5     # 是六星解放的配置界面（能开六星、还没开）的是五星
+            s.rarity = d["stars"] if 1 <= d["stars"] <= 6 else (top if d.get("max") else 5 if d.get("unlock6") else None)
         ue = d.get("ue")
         if ue is not None:
             s.ue1 = ue["level"] if ue["level"] is not None and 0 <= ue["level"] <= 400 else (0 if ue["none"] else None)

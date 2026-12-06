@@ -45,6 +45,8 @@ TREE_DOWN = ((690, 600), (690, 330))              # 属性技能树往下看（�
 TREE_UP = ((690, 300), (690, 600))                # 往上看
 TREE_SWIPES = 40                                  # 一页最多拖这么多下
 EX_FILTER_Y = (90, 130)                           # 特别装备列表左上「筛选中 / 筛选」按钮那一行
+EX_FILTER_X = 200                                 # 那一行最左边的按钮（字的中心在这以左）就是筛选按钮：有的游戏上写的是当前的筛选条件「全部」
+EX_SORT_WORDS = ("稀有度", "降序", "升序", "持有数")  # 同一行右边那几个排序的按钮，不是筛选
 EX_ROWS = 3                                       # 列表里完整看得见的行数
 EX_MAX = 600                                      # ★5 特别装备最多读这么多件（防止一直读下去）
 EX_DRAG_MOVE = 272                                # 特别装备列表拖一下（按住再抬手）平常挪这么多像素（2026-12-04 真机量了三次都是 272～274）
@@ -389,6 +391,9 @@ class Pages:
         out: dict[str, Any] = {"items": [], "why": "", "rows": 0}
         names = EXS.star5_names(gd)
         cur = self.look()
+        if any("特别装备筛选" in t for t, _b, _s in cur[2]):     # 一开始就开着筛选框（2026-12-06 排查包 184520）：先「取消」关掉，照常走
+            self._cancel_filter(cur)
+            cur = self.look()
         in_items = any(t.replace(" ", "") == "道具一览" for t, b, _s in cur[2] if b[1] < 90)
         menu_item = lambda c: R.find_text(c[2], "道具", x0=300, x1=900, y0=110, y1=230)     # noqa: E731
         ex_tab = lambda c: R.find_text(c[2], "特别装备", y1=90)                             # noqa: E731
@@ -402,15 +407,19 @@ class Pages:
         if ex_tab(cur) is None:
             out["why"] = "道具一览上面没读到「特别装备」页签"
             return out
-        cur = self._tap_until(cur, ex_tab, "页签「特别装备」", lambda c: self._filter_button(c[2]))
+        self.tap_text(ex_tab(cur), "页签「特别装备」")   # 每次都点（已经在这一页也不碍事）：筛选按钮按位置认，别的页签左上要是也有按钮会认错
+        self.sleep(0.8)
+        cur = self._wait(lambda c: self._filter_button(c[2]))
         btn = self._filter_button(cur[2])
         if btn is None:
             out["why"] = "特别装备列表左上没读到「筛选」"
             return out
-        self.tap_text(btn, "「筛选」（只看 ★5）")
+        x, y, w, h = btn[1]                            # 按位置点（按钮上写的是当前的筛选条件，不一定是「筛选」两个字）
+        self.tap((x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6), f"列表左上的筛选按钮（写着「{btn[0]}」；只看 ★5）")
         cur = self._wait(lambda c: any("特别装备筛选" in t for t, _b, _s in c[2]))
         if not any("特别装备筛选" in t for t, _b, _s in cur[2]):
             out["why"] = "点了「筛选」没出来筛选框"
+            self._cancel_filter(cur)                   # 出来的是别的框：「取消」关掉，别留在画面上
             return out
         reset = R.find_text(cur[2], "重置筛选", x0=900, y1=160)
         if reset is not None:
@@ -503,8 +512,14 @@ class Pages:
         return cur
 
     def _filter_button(self, items: list[R.Item]) -> R.Item | None:
-        return next((i for i in items if i[0].replace(" ", "") in ("筛选中", "筛选") and i[1][0] < 320
-                     and EX_FILTER_Y[0] <= i[1][1] + i[1][3] / 2 <= EX_FILTER_Y[1]), None)
+        """特别装备列表左上的筛选按钮：写着「筛选」「筛选中」的；或者那一行最左边的按钮，写的是当前的筛选条件
+        （2026-12-06 排查包 184520：那位玩家的游戏上写的是「全部」，以前只认「筛选」两个字，★5 特别装备三次都没读成）。"""
+        row = [i for i in items if EX_FILTER_Y[0] <= i[1][1] + i[1][3] / 2 <= EX_FILTER_Y[1]]
+        named = next((i for i in row if i[0].replace(" ", "") in ("筛选中", "筛选") and i[1][0] < 320), None)
+        if named is not None:
+            return named
+        return next((i for i in sorted(row, key=lambda i: i[1][0]) if i[1][0] + i[1][2] / 2 < EX_FILTER_X
+                     and i[0].replace(" ", "") not in EX_SORT_WORDS), None)
 
     def _cancel_filter(self, cur: tuple) -> None:
         no = R.find_text(cur[2], "取消", x0=380, x1=640, y0=600, y1=680)

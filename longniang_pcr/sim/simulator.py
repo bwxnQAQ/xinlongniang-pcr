@@ -27,7 +27,7 @@ from longniang_pcr.sim import install
 from longniang_pcr.sim import request as R
 from longniang_pcr.sim.cache import ResultCache
 from longniang_pcr.sim.gamedata import GameData, read_db
-from longniang_pcr.sim.netwatch import QUIET_LIMIT, NetWatch
+from longniang_pcr.sim.netwatch import QUIET_LIMIT, NetWatch, explain_stall
 from longniang_pcr.sim.server import Server, ServerInfo, find_exe, memory_mb, open_local, port_in_use
 
 READY = "在"
@@ -40,6 +40,12 @@ RETRY_WAITS = (3.0, 7.0, 15.0)                    # 模拟程序一时没回答�
 WARM_CHUNK = 16                                   # 热身每批几场（第一次要下载资源时一批要很久，批小一点进度报得勤）
 WATCHED_TIMEOUT = 6 * 3600.0                      # 热身那种「边等边看」的请求：连接本身的时限（真正决定放弃的是日志很久没动静）
 WATCH_EVERY = 1.0                                 # 边等边看：每隔这么久看一眼（停止、日志、模拟程序还在不在）
+# 一局里面的模拟请求（不是热身）等久了也看模拟程序自己的日志（2026-12-06 排查包 182357：它在现下热身没用到的战斗资源、连不上日服的服务器，
+# 判断模块等它，工具一声不响地停在三选一上 25 分钟）
+MIN_LIMIT = 60.0                                  # 一批模拟最少等这么久才算没回答（一场 3 秒，少于 20 场的批也按 60 秒）
+SLOW_SAY = 20.0                                   # 一批等了这么久还在现下资源：每隔这么久往运行记录里写一句下到哪了
+DL_STALL = 180.0                                  # 现下资源从第一次没下成起，这么久一个也没下好：多半连不上，不等了
+DL_MOVING = 150.0                                 # 模拟程序的日志这么久内还有下载的新消息：算它还在下，不按「没回答」的时限算
 
 
 @dataclass
@@ -82,6 +88,7 @@ class Simulator:
         self.cache = ResultCache(cache_path or paths.runtime_dir() / "sim_cache.sqlite")
         self.gamedata: GameData | None = None
         self._lock = threading.Lock()
+        self._dl = {"fail_at": 0.0, "said": 0.0}      # 一局里面现下资源：从什么时候起一直下不成（0 = 没有）、上一句进度什么时候说的（几批共用）
         self._tl = threading.local()
         self._memo: dict[str, dict[str, Any]] = {}
         self._fp: dict[int, tuple[Account, str]] = {}
@@ -328,7 +335,11 @@ class Simulator:
             part = todo[start:start + chunk]
             reqs = [R.build(battles[i], account, gd, hits=boss_hp) for i in part]
             t0 = time.time()
-            answers = self._post(reqs, timeout=max(60.0, 3.0 * len(part)), watch=watch)
+            limit = max(MIN_LIMIT, 3.0 * len(part))
+            answers = self._post(reqs, timeout=limit, watch=watch or self._slow_watch(limit, len(part)))
+            if watch is None:
+                with self._lock:
+                    self._dl["fail_at"] = 0.0               # 这一批算完回来了：模拟程序好好的，以前没下成的不再算着
             self.busy_seconds += time.time() - t0
             self._tl.sent += len(part)
             fresh = {}
@@ -344,6 +355,44 @@ class Simulator:
             if fresh:
                 self.cache.put_many(fresh)
         return out
+
+    def _slow_watch(self, limit: float, n: int) -> Callable[[float], None]:
+        """一局里面的模拟请求边等边看。回答得快（一秒以内）就什么也不做；等久了才看模拟程序自己的日志：
+        - 在现下战斗资源（第一次用到的角色、敌人，热身没用到的）：照常等，等过 SLOW_SAY 秒起每隔 SLOW_SAY 秒往运行记录写一句下到哪了；
+        - 从第一次没下成起 DL_STALL 秒一个也没下好、或者连着好几个文件都放弃了：抛 SimNet，说清楚连不上（以前就这么干等）；
+        - 没在下载、等过了原来的时限（limit）：照原来算没回答（抛 TimeoutError，_post 隔一会儿重发同一批）。"""
+        net = NetWatch(self.server_log())                   # 从发这一批的时候看起（只是记一下日志现在多长）
+        st: dict[str, Any] = {"files": 0, "fails": 0}
+        dl = self._dl                                       # 同一个模拟程序上的几批共用：从什么时候起一直下不成、上一句什么时候说的
+
+        def watch(waited: float) -> None:
+            now = time.time()
+            net.poll()
+            fails = net.tries_failed + net.gave_up
+            with self._lock:
+                if net.files > st["files"]:                 # 又下好了：不算卡住
+                    st["files"], dl["fail_at"] = net.files, 0.0
+                if fails > st["fails"]:
+                    st["fails"] = fails
+                    if not dl["fail_at"]:
+                        dl["fail_at"] = now
+                fail_at = dl["fail_at"]
+            why = net.stuck()
+            if why:
+                raise SimNet(why)
+            if fail_at and now - fail_at >= DL_STALL:
+                raise SimNet(explain_stall(net.refused, net.cause or net.why, now - fail_at))
+            loading = bool(net.files or fails) and net.quiet() < DL_MOVING
+            if waited >= limit and not loading:
+                raise TimeoutError(f"等了 {waited:.0f} 秒没回答")
+            if loading and waited >= SLOW_SAY:
+                with self._lock:
+                    say = now - dl["said"] >= SLOW_SAY
+                    if say:
+                        dl["said"] = now
+                if say:
+                    self._say(f"（模拟程序在现下第一次用到的战斗资源，这一批 {n} 场等了 {waited:.0f} 秒：{net.brief()}）")
+        return watch
 
     def sent_last(self) -> int:
         """这个线程上一次 run() 真发给模拟程序算了几场（缓存里查到的不算）。"""
@@ -522,6 +571,10 @@ class _Stopped(Exception):
 
 class SimDown(Exception):
     """模拟程序不能用（没启动、退出了、没回答）。"""
+
+
+class SimNet(SimDown):
+    """模拟程序本身没事，是它要现下的战斗资源下不下来（连不上日服的服务器、代理没开）：原因写在里面，照着说给人听。"""
 
 
 def gamedata_for_tools(cfg: dict[str, Any], log: Any = None) -> GameData | None:

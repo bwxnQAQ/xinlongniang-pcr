@@ -29,6 +29,7 @@ ADDR = re.compile(r"\((\[[0-9A-Fa-f:]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d{
 URL = re.compile(r"\s*(?:for |from )?https?://\S+")
 REFUSED = ("积极拒绝", "actively refused", "Connection refused", "(10061)")
 LOCAL = ("127.", "localhost", "[::1]")
+CANCELED = re.compile(r"cancel+ed|已取消", re.I)   # 「The operation was canceled.」= 等太久它自己取消了：真正的原因看前一次（2026-12-06 排查包 182357）
 GIVE_UP_STREAK = 5             # 连着这么多个文件都放弃了、中间一个都没下成：再等也是白等
 QUIET_LIMIT = 300.0            # 日志这么久一行新的都没有、这一批也没算完：算它卡住了（再大的文件也不会这么久不出声）
 READ_MAX = 4_000_000           # 一次最多读这么多（日志写得再快，下一次接着读）
@@ -61,6 +62,19 @@ def explain(refused: str, why: str, n: int) -> str:
             "（prd-priconne-redive.akamaized.net）下资源，检查一下网络（需要的话开着代理），再点一次开始（已经下好的不用再下）。")
 
 
+def explain_stall(refused: str, why: str, seconds: float) -> str:
+    """一局里面（不是热身）模拟程序现下战斗资源，从第一次没下成起一直一个也没下好：说给人听的原因和怎么办
+    （2026-12-06 排查包 182357：连日服的服务器第 1 次 42 秒没连上、第 2 次 120 秒被取消，工具一声不响地停在三选一上 25 分钟）。"""
+    what = "模拟程序要现下第一次用到的战斗资源（热身时没用到的，比如战斗打到一半才召唤出来的单位）"
+    again = "再点「接着打」接着这一局（已经下好的不用再下）。"
+    if refused.startswith(LOCAL):
+        return (f"代理 {refused} 连不上，战斗资源下载不了：{what}，走的是这台电脑设的代理 {refused}，{seconds:.0f} 秒一个也没下成"
+                f"（{why}）。多半是加速器或梯子这类代理软件没开，或者开过又关了：把代理软件打开，"
+                f"或者在 Windows「设置 → 网络和 Internet → 代理」里把代理关掉，{again}")
+    return (f"连不上日服的服务器，战斗资源下载不了：{what}，从日服的服务器（prd-priconne-redive.akamaized.net）"
+            f"{seconds:.0f} 秒一个也没下成（最近一次：{why or '没说原因'}）。检查一下网络（需要的话开着代理），{again}")
+
+
 class NetWatch:
     def __init__(self, path: Path | str | None, clock: Callable[[], float] = time.time):
         self.path = Path(path) if path else None
@@ -73,6 +87,7 @@ class NetWatch:
         self.gave_up = 0                          # 三次都没成、放弃了的文件
         self.streak = 0                           # 连着放弃了几个（中间一个都没下成）
         self.why = ""                             # 最近一次失败的原因
+        self.cause = ""                           # 最近一次说得出原因的失败（「操作已取消」这种只是等太久了，不算）
         self.refused = ""                         # 最近一次「拒绝连接」的地址（例 127.0.0.1:12334）
         self.last = clock()                       # 日志最近一次有新内容的时候
 
@@ -122,6 +137,8 @@ class NetWatch:
 
     def _failed(self, line: str) -> None:
         self.why = reason_of(line)
+        if not CANCELED.search(self.why):
+            self.cause = self.why
         m = ADDR.search(line)
         if m and any(w in line for w in REFUSED):
             self.refused = f"{m.group(1)}:{m.group(2)}"
@@ -144,5 +161,5 @@ class NetWatch:
             return ""
         out = f"下载战斗资源 {self.files} 个（{SZ.mb(self.bytes)} MB）"
         if self.tries_failed:
-            out += f"，失败重试 {self.tries_failed} 次（最近一次：{self.why}）"
+            out += f"，失败重试 {self.tries_failed} 次（最近一次说得出原因的：{self.cause or self.why}）"
         return out

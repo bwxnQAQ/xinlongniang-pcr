@@ -35,7 +35,7 @@ from longniang_pcr.judge.answers import BATTLE_CN, Choice, TeamAnswer
 from longniang_pcr.judge.onet import Budget, Shooter as _Shooter, full_one, quick_one
 from longniang_pcr.judge.prior import CHOICE_BASE_W, UNIT_ORDER_W, Priors
 from longniang_pcr.judge.search import SEEDS, Evaluator, QuestInfo, Situation, Team, norm
-from longniang_pcr.sim.simulator import SimDown
+from longniang_pcr.sim.simulator import SimDown, SimNet
 
 # 画面上的敌人名 → 数据库里的名字（黎明界的「装置」在数据库里叫「·遗物」）。都是游戏里的名字对照，实机核对时再看。
 ENEMY_ALIASES = {"炸弹装置": "爆炸·遗物", "破防装置": "破坏·遗物", "护盾装置": "护盾·遗物", "回复装置": "治愈·遗物",
@@ -1070,6 +1070,9 @@ def _stable(*parts: Any) -> int:
     return zlib.crc32(repr(parts).encode("utf-8"))
 
 
+LIVE_SAY_FIRST, LIVE_SAY_EVERY = 20.0, 60.0      # 当场答题等后台让开：等了这么久说第一句，之后每隔这么久说一句
+
+
 class _Live:
     """当场答题：叫后台先让开，拿到模拟程序再算。"""
 
@@ -1077,12 +1080,23 @@ class _Live:
         self.judge = judge
 
     def __enter__(self) -> "_Live":
-        self.judge._urgent.set()
-        self.judge._work.acquire()
+        """后台正在算的那一批算完才让得开。以前这里一声不响地等（2026-12-06 排查包 182357：后台那一批在等模拟程序现下资源，
+        工具停在三选一上 25 分钟，运行记录里一行也没有）：等久了往运行记录里说一句在等什么。等多久由模拟那边定
+        （在下载就等、下不成会报错让开，见 Simulator._slow_watch）。"""
+        j = self.judge
+        j._urgent.set()
+        t0, said = time.time(), 0.0
+        while not j._work.acquire(timeout=1.0):
+            waited = time.time() - t0
+            if j.log is not None and waited >= LIVE_SAY_FIRST and waited - said >= (LIVE_SAY_EVERY if said else LIVE_SAY_FIRST):
+                said = waited
+                j.log.say(f"      （当场要选，在等后台正在算的那一批模拟让出模拟程序：已经等了 {waited:.0f} 秒）")
         return self
 
     def __exit__(self, kind: Any, exc: Any, tb: Any) -> None:
         self.judge._work.release()
         self.judge._urgent.clear()
+        if kind is not None and issubclass(kind, SimNet):
+            raise JudgeDown(str(exc)) from exc
         if kind is not None and issubclass(kind, SimDown):
             raise JudgeDown(f"模拟程序不能用了（{exc}），也还没有训练数据") from exc

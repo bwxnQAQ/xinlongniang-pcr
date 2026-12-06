@@ -126,7 +126,10 @@ def which_tab(items: list[Item], norm: np.ndarray | None = None) -> str | None:
 
 # ---------------------------------------------------------------- 才能开花
 def star_tab(items: list[Item]) -> dict[str, Any]:
-    """{"name": 全名（带版本，读不到是空串）, "max": 是不是写着已经开花到最高星}。"""
+    """{"name": 全名（带版本，读不到是空串）, "max": 是不是写着已经开花到最高星, "unlock6": 是不是六星解放的配置界面}。
+    unlock6（2026-12-06 排查包 184520，纺希、伊莉亚这些）：能开六星、还没开的角色，这一页是六星解放的配置界面——人物站在中间、
+    周围三个放材料的格子，底下「一键配置」，右边「配置奖励」「配置」，人物脚下没有那排星星（一颗也数不出来）。
+    要先到五星才会出现这个界面，所以就是五星。普通的才能开花页上没有「配置」两个字；「一键配置」常读成「健配置」，只认「配置」。"""
     name = ""
     for t, (x, y, _w, _h), _s in items:
         m = re.match(r"(.+?)的(?:纯净)?记忆碎片$", t)       # 能开六星的角色这一页写的是「××的纯净记忆碎片」
@@ -134,7 +137,8 @@ def star_tab(items: list[Item]) -> dict[str, Any]:
             name = m.group(1)
             break
     text = "".join(t for t, (x, _y, _w, _h), _s in items if x >= PANEL_X)
-    return {"name": name, "max": "最高" in text and "级" in text and "才能开花至" in text}
+    unlock6 = any("配置" in t for t, _b, _s in items)
+    return {"name": name, "max": "最高" in text and "级" in text and "才能开花至" in text, "unlock6": unlock6}
 
 
 def count_big_stars(norm: np.ndarray) -> int:
