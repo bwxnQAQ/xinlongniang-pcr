@@ -341,9 +341,16 @@ def _finish(ctx: Ctx, f: Fight, won: bool, real: float, game: int | None, waived
             ctx.judge.drop_retry()
     else:
         s.losses += 1
+        if f.kept:                                # 「普通战斗不换队」沿用的那一队输了：照常换队重打，这一队算输过的
+            st = ctx.services.get("keep_stats")
+            if isinstance(st, dict):
+                st["lost"] = st.get("lost", 0) + 1
+            if not waived:
+                ctx.log.say("      这一队是「普通战斗不换队」沿用的：输了照常换队重打（这一队算输过的，不再上）。")
+            ctx.log.event("team_keep_lost", team=[list(t) for t in f.teams], waived=waived)
         f.lost.extend(list(t) for t in f.teams if t)
         f.attempt += 1
-        f.teams, f.started, f.said_defeat = [], 0.0, False
+        f.teams, f.started, f.said_defeat, f.kept = [], 0.0, False, False
     team.reset(ctx)
     console.progress(wins=sum(s.wins.values()), losses=s.losses)
 

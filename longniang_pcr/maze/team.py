@@ -37,6 +37,7 @@ SORT_TAPS = 3
 IME_TAPS = 2
 EMPTY_WAITS = 3
 WIPE_WAITS = 6              # 翻队伍页签：点了以后最多等这么多眼
+KEEP_LOOKS = 2              # 「普通战斗不换队」：成员栏数出来不到 5 个人时再看这么多眼（对话框刚弹出来，成员栏可能还没画全）
 
 
 @dataclass
@@ -67,6 +68,8 @@ class Edit:
     full_tabs: set[str] = field(default_factory=set)
     empty_waits: int = 0
     added: int = 0
+    keep: str = ""                               # 「普通战斗不换队」：""没看过 / no 照常换队 / scan 看完名单认出是谁再定 / kept 不换
+    keep_looks: int = 0
 
 
 def _edit(ctx: Ctx, boss_tab: int) -> tuple[Edit, bool]:
@@ -114,6 +117,8 @@ def on_team(ctx: Ctx, seen: Seen) -> None:
         # 卡的编号刚清零：上面那一眼里的编号还是上一场的，照它记名单的话，后面按新编号找卡会点到别人头上
         # （2026-12-02 真机：第二场起「上场：纺希」点到了厄里斯）。清零以后重新读一遍再用。
         ts = ctx.eyes.team(seen.img)
+    if not ed.keep and not _keep_check(ctx, seen, ts, ed):
+        return None
     n_teams = _teams_wanted(ctx)
     fill = ts.boss_tab == 0 or n_teams is None or ts.boss_tab <= n_teams
     if ed.phase == "clear" and not _clear_members(ctx, seen, ts, ed, fill):
@@ -286,6 +291,14 @@ def _plan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> None:
     if ed.boss_tab <= 1:                         # 名单以这里看到的为准（首领战第 2、3 队的名单和第 1 队是同一份）
         s.roster, s.unknown_joins = sorted(units), unknown
         s.borrowed = sorted(set(lent) - set(own))
+    if not f.teams and ed.keep == "scan":         # 「普通战斗不换队」：队里是谁先前说不准，看完名单认出来了就不换
+        kept = _kept_units(ed, ts)
+        if kept:
+            _keep(ctx, None, ts, ed, kept, "看名单认出来的")
+        else:
+            ed.keep = "no"
+            ctx.log.say("      勾了「普通战斗不换队」，但名单上认不全队里这 5 个人是谁：这一场照常换队。")
+            ctx.log.event("team_keep", result="unknown", selected=len(ed.selected - ed.busy))
     if not f.teams:
         if not s.roster:
             halt(ctx, seen, "team_no_cards", "队伍编组的名单上一个认得出来的角色都没有，停下")
@@ -417,6 +430,85 @@ def decide(ctx: Ctx, full_tabs: set[str] | None = None) -> bool:
                   sims=ans.sims, generic=ans.generic, roster=len(s.roster), borrowed=lent, unknown=unknown, lost=f.lost, seconds=ans.seconds, spare=ans.spare,
                   method=ans.method, limit=limit, over=over)
     return True
+
+
+# ---------------------------------------------------------------- 普通战斗不换队（2026-12-06 16:06 用户要的）
+def _hands(ctx: Ctx) -> int:
+    """你手动操作过模拟器几次（工具停手让你的、请你手动点过去的都算）：和记队伍那时候不一样了，就说明画面被你动过。"""
+    h = getattr(ctx.r, "hands", None)
+    return len(getattr(h, "waits", None) or []) + len(getattr(ctx.r, "hand_asks", None) or [])
+
+
+def _team_now(ctx: Ctx) -> list[int] | None:
+    """单队的「队伍编组」里现在是谁：这一局里工具自己编好的、5 个人、之后你没动过模拟器；说不准返回 None。"""
+    s = ctx.state
+    if not s.team_now or len(s.team_now) != 5 or s.team_now_hands != _hands(ctx):
+        return None
+    return list(s.team_now)
+
+
+def _remember_team(ctx: Ctx, members: int) -> None:
+    """单队开打前记下队里是谁：派的人都上了（成员栏的人数对得上）才记，对不上记「不知道」。"""
+    s, f = ctx.state, ctx.state.fight
+    team = list(f.teams[0]) if f.teams and f.teams[0] else []
+    s.team_now = team if team and members == len(team) else None
+    s.team_now_hands = _hands(ctx)
+
+
+def _keep_check(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
+    """勾了「普通战斗不换队」：普通战斗第一次打、成员栏里已经有 5 个人，就不换人。极难、首领战、输过一次的、队里不到 5 个人：照常换队。
+    返回 False = 这一眼已经处理了（再看一眼，或者已经点了），调用的人直接返回。"""
+    f = ctx.state.fight
+    if not (ctx.opts.keep_team and ts.boss_tab == 0 and f.kind == "normal" and f.attempt == 0 and not f.lost and not f.teams):
+        ed.keep = "no"
+        return True
+    members = sum(1 for m in ts.members if m is not None)
+    if members < 5 and ed.keep_looks < KEEP_LOOKS:
+        ed.keep_looks += 1
+        ctx.r.pause(0.4)
+        return False
+    if members < 5:
+        ed.keep = "no"
+        ctx.log.say(f"      勾了「普通战斗不换队」，但队伍里只有 {members} 个人：这一场照常换队。")
+        ctx.log.event("team_keep", result="short", members=members)
+        return True
+    known = _team_now(ctx)
+    if known is None:
+        ed.keep = "scan"
+        ctx.log.say("      勾了「普通战斗不换队」，队伍里有 5 个人，但说不准是谁（不是这一局里我编的，或者你动过模拟器）：先看一遍名单认出来再定。")
+        return True
+    _keep(ctx, seen, ts, ed, known, "上一场编好的队")
+    return False
+
+
+def _kept_units(ed: Edit, ts: TeamScreen) -> list[int] | None:
+    """看完名单：盖着对勾的正好 5 张、都认得出是谁，成员栏也是 5 个人，返回这 5 个人；不然 None。"""
+    by_cid = {cid: u for _t, _k, cid, u in ed.pool}
+    units = [by_cid.get(c) for c in sorted(ed.selected - ed.busy)]
+    members = sum(1 for m in ts.members if m is not None)
+    if members == 5 and len(units) == 5 and None not in units and len(set(units)) == 5:
+        return [int(u) for u in units]
+    return None
+
+
+def _keep(ctx: Ctx, seen: Seen | None, ts: TeamScreen, ed: Edit, units: list[int], how: str) -> None:
+    """这一场就用队里现在这 5 个人：记到这一场上（输了算这一队输过的，重打时问判断模块排除它），不问判断模块、不点卡。
+    首领战编队时自动装备过特别装备：这一队身上的可能被拿走了，先重新自动装备一次（勾了「编完队自动装备特别装备」才装）。
+    seen 不是 None：直接接着走（点特别装备或者「战斗开始」）；是 None（看名单那条路上）：编队的后半段接着走。"""
+    s, f = ctx.state, ctx.state.fight
+    f.teams, f.predicted, f.sims, f.kept = [list(units)], {}, None, True
+    f.reason = f"普通战斗不换队：沿用{how}"
+    redo = bool(ctx.opts.equip) and s.ex_moved
+    ed.keep, ed.changed = "kept", redo
+    ctx.log.say(f"      普通战斗不换队（勾了这一项）：队伍里已经有 5 个人（{names(ctx, units)}，{how}），不问判断模块、不换人，直接开打"
+                + ("；首领战编队时自动装备过特别装备，这一队身上的可能被拿走了，先重新自动装备一次" if redo else "") + "。输了再换队。")
+    ctx.log.event("team_keep", result="kept", how=how, team=list(units), reequip=redo, area=s.area)
+    st = ctx.services.get("keep_stats")
+    if isinstance(st, dict):
+        st["kept"] = st.get("kept", 0) + 1
+    if seen is not None:
+        ed.phase = "done"
+        _finish(ctx, seen, ts, ed, True)
 
 
 THINK_KIND = {"normal": "普通战斗", "extreme": "极难战斗", "boss": "首领战"}
@@ -557,7 +649,8 @@ def _finish(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit, fill: bool) -> None:
         halt(ctx, seen, "team_empty", "队伍编组里一个能上场的角色都没有，停下")
     back = ed.boss_tab > 0 and ctx.opts.equip and (_teams_wanted(ctx) or 0) > 1   # 几队接力：编队 1→2→3，EX 倒着装 3→2→1（后装的会拿走前面队伍身上的 EX，队伍 1 最后装、装备最好）
     if fill and ed.changed and not ed.equipped and ctx.opts.equip and not back:
-        tap_key(ctx, seen, "team.equip", "特别装备（队伍换过人，重新自动装备一次）")
+        why = "首领战编队时动过特别装备" if ed.keep == "kept" else "队伍换过人"
+        tap_key(ctx, seen, "team.equip", f"特别装备（{why}，重新自动装备一次）")
         return
     if back and fill and ed.changed and members:
         eb = ctx.services.get("equip_back")
@@ -585,6 +678,8 @@ def _start_battle(ctx: Ctx, seen: Seen, boss_tab: int, members: int) -> None:
     f = ctx.state.fight
     if _hold_before_start(ctx, seen):
         return
+    if not boss_tab:
+        _remember_team(ctx, members)
     label = f"战斗开始（首领战，队伍 3：{members} 人）" if boss_tab else f"战斗开始（{members} 人）"
     if ctx.r.tap(seen, BOX["team.start"], label) != "changed":
         f.started = time.time()
@@ -672,6 +767,8 @@ def on_equip(ctx: Ctx, seen: Seen) -> None:
         ctx.services.pop("auto_equipped", None)
         if ed is not None:
             ed.equipped = True
+        # 首领战的几队装过：单队那几个人身上的特别装备可能被拿走了；单队自己装过：又是装好的（「普通战斗不换队」沿用那一队时看这个）
+        ctx.state.ex_moved = (ed is not None and ed.boss_tab > 0) or ctx.services.get("equip_back") is not None
 
 
 def on_autoequip(ctx: Ctx, seen: Seen) -> None:

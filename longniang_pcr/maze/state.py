@@ -45,6 +45,7 @@ class Fight:
     said_defeat: bool = False                    # 失败页面上该说的话说过了
     hp: int | None = None                        # 这一次打的时候最后读到敌人还剩多少血（战斗画面顶上那行数；没有 / 没读到 None）
     hp_top: int | None = None                    # 敌人的总血量（读到过一次就记着，后面的读数拿它核对）
+    kept: bool = False                           # 这一次没换队，用的是前面留下的那一队（勾了「普通战斗不换队」）
 
 
 @dataclass
@@ -105,6 +106,11 @@ class RunState:
     route: Route | None = None
     # ---- 战斗 ----
     fight: Fight | None = None
+    # 单队的「队伍编组」（普通、极难战斗用的那一队）里现在编着谁：这一局里工具自己编好、开打前记下的（「普通战斗不换队」用）。
+    # 首领战的三队游戏另外存，编首领战不动它（2026-12-06 排查包 145533：打完区域 3 首领，下一场的队里还是首领战之前那一场的人）。None = 不知道
+    team_now: list[int] | None = None
+    team_now_hands: int = -1                     # 记 team_now 的时候你手动操作过模拟器几次：之后又动过，就不当真（可能动过队伍）
+    ex_moved: bool = False                       # 首领战编队时自动装备过特别装备（「选择其他角色装备中的特别装备」会把单队那几个人身上的拿走）
     wins: dict[str, int] = field(default_factory=lambda: {k: 0 for k in BATTLE_KINDS})
     losses: int = 0
     # ---- 怎么结束的 ----

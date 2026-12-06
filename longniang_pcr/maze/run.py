@@ -172,6 +172,8 @@ def intro(log: RunLog, opts: RunOptions, cfg: dict[str, Any]) -> None:
     log.say("  编队、开局三人、招募、遗物、印记、公会管理协会：都问判断模块。商店按分值买，事件照事件表。战斗里只点「立即发动」（全 SET）和四倍速。")
     if getattr(opts, "high_star", False):
         log.say("  选遗物奖励只选高星：遗物三选一只在星数最高的几件里挑，挑哪件还是判断模块定（星数看不出来的那次照平常选）。")
+    if getattr(opts, "keep_team", False):
+        log.say("  普通战斗不换队：普通战斗第一次打时，队伍里已经有 5 个人就不换人、直接开打（快，但分数会低一些）；输了照常换队重打。极难、首领战照常换队。")
     picked = [f.metadata["label"] for f in opts.reroll_fields() if getattr(opts, f.name)]
     cap = mz["max_restarts_reroll"] if picked else mz["max_restarts"]
     log.say("  重开选项：" + ("、".join(picked) if picked else "一个都没勾") + f"；最多重开 {cap} 次（撤退重开不用门票）。")
@@ -299,7 +301,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     recover_on = bool(opts.recover)
     blind = recover_on and not ocr.available()   # 读字的组件不在：看不见「密码 / 验证码 / 支付」这些字，就不许它往回走
     recovery = AFK.Recovery(runner, on=recover_on and not blind, relaunch=bool(cfg["maze"].get("relaunch", True)),
-                            generic=not opts.ask_unknown and ocr.available())   # 看不见字就不照通用办法点（「宝石」「撤退」这些字全靠读字）
+                            generic=ocr.available())   # 看不见字就不照通用办法点（「宝石」「撤退」这些字全靠读字）
     runner.recovery = recovery
     runner.helper = dev_helper(runner, cfg, log)
     hd = cfg.get("hands") if isinstance(cfg.get("hands"), dict) else {}
@@ -317,8 +319,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
             + ("；运行期间不让电脑自己睡眠（屏幕可以关）。" if awake else "。"))
     log.say("  认不出的画面：" + ("先照通用办法点过去（只点「跳过」「关闭」「下一步」、只有一个「确认」的提示框和右上角空白处；"
                                  "写着宝石、购买、撤退、强化这类字的不点，战斗里不碰），还过不去再请你手动点" if recovery.generic_on
-                                 else "! 读字的组件没装好，不照通用办法点，认不出就请你手动点" if not opts.ask_unknown
-                                 else "勾了「认不出的画面不自己点，等我手动点」，认不出就请你手动点"))
+                                 else "! 读字的组件没装好，不照通用办法点，认不出就请你手动点"))
 
     cfg.setdefault("judge", {})["seconds"] = {**(cfg["judge"].get("seconds") or {}), **opts.judge_seconds()}   # 界面上的判断时间优先
     level = PF.level_of(opts.perf)
@@ -333,6 +334,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     judge = Judge(sim, account, cfg, log)
     out, code, started = Outcome(), 0, time.time()
     judge_times: list[dict[str, Any]] = []
+    keep_stats: dict[str, int] = {"kept": 0, "lost": 0}     # 「普通战斗不换队」：几场没换人直接开打、其中几场输了
     faces = FaceBook(paths.PROJECT_ROOT / "data" / "learned" / "faces.json", seed=paths.PROJECT_ROOT / "data" / "faces.json")
     try:
         judge.start()
@@ -343,7 +345,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         eyes.relic_table = judge.relics
         gbook = GD.GuildBook(paths.PROJECT_ROOT / "data" / "learned" / "guilds.json")
         shared = {"event_defaults": event.load_defaults(paths.PROJECT_ROOT / "data"), "soak": soak,
-                  "soak_file": paths.PROJECT_ROOT / "logs" / "soak.json", "judge_times": judge_times}
+                  "soak_file": paths.PROJECT_ROOT / "logs" / "soak.json", "judge_times": judge_times, "keep_stats": keep_stats}
         if opts.equip:
             opts = ex_exclude(opts, dev, human, log, stop)
         session = Session(runner, table.build(*FLOWS), opts, cfg, judge, eyes, gbook, recovery, shared)
@@ -412,6 +414,9 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
             log.event("press_summary", taps=len(runner.press_held), late=len(late), longest=max(runner.press_held), pinned=pin)
         for line in judge_time_lines(judge_times):
             log.say("  " + line)
+        if keep_stats["kept"]:
+            log.say(f"  普通战斗不换队：{keep_stats['kept']} 场没换人直接开打" + (f"，其中 {keep_stats['lost']} 场输了、换队重打。" if keep_stats["lost"] else "，都没输。"))
+            log.event("keep_summary", kept=keep_stats["kept"], lost=keep_stats["lost"])
         if judge_times:
             over = [j for j in judge_times if j["seconds"] > j["limit"]]
             log.event("judge_summary", battles=len(judge_times), over=len(over), longest=max(j["seconds"] for j in judge_times))
