@@ -164,6 +164,9 @@ class ScanResult:
         return [s for s in self.seen if s.uid is None]
 
 
+EQUIP_TRIES = 3                                  # 快速扫描：同一个品级连着这么多个角色的装备页签都没打开，这个品级就不再去开了
+
+
 class Scan:
     fast = False                                 # 快速扫描（见 __init__）；自测里用 __new__ 做出来的没有调 __init__，照不快的算
     ref_now = False                              # 快速扫描：这个角色的装备成了这个品级的标准（记录里写一句）
@@ -184,6 +187,7 @@ class Scan:
         self.cache, self.on_progress, self.resume = dict(cache or {}), on_progress, resume
         self.walked: dict[str, Any] = {"first": None, "order": [], "at": None}   # 这一圈：从谁开始的、按顺序走过谁、现在在谁
         self.started = False                     # 这一次认出过角色没有
+        self.equip_fails: dict[int, int] = {}
         self.arc = False                         # 这一次是接着上一次那一段往后走的（从上一次停下的那个角色开始）
         self.dev, self.book, self.human, self.log, self.stop, self.faces, self.units = dev, book, human, log, stop, faces, units
         self.full, self.account = full, account
@@ -466,7 +470,7 @@ class Scan:
                 q = lambda v: "？" if v is None else v      # noqa: E731
                 eq = "".join("·" if e is None else str(e) for e in s.equip) if s.equip else "？"
                 sk = "/".join(str(s.skills.get(k, "？")) for k in ("UB", "技能1", "技能2", "EX"))
-                tail = "" if not s.missed else "　（页签沿用上一次读的）" if old is not None else f"　（没读成：{'、'.join(s.missed)}）"
+                tail = "" if not s.missed else "　（页签沿用上一次读的）" if old is not None else f"　（{'、'.join(s.missed)}页签没打开，{'、'.join(s.missed)}没读到）"
                 ue = "没装" if s.ue1 == 0 else f"{q(s.ue1)}" + ("" if s.ue2 is None else f"+{'无' if s.ue2 < 0 else s.ue2}")
                 if self.fast:                    # 技能按等级、装备按同品级第一个角色的：只在看了装备的那个角色后面写一句
                     more = f"　★{q(s.rarity)}　专武 {ue}" + (f"　装备 {eq}（品级 {s.rank} 的装备都按这个算）" if self.ref_now else "") + tail
@@ -546,7 +550,9 @@ class Scan:
         """把这个角色的页签读一遍，记到 s 上。才能开花页上写着带版本的全名：读到了就按全名认人（比头像准）。
         快速扫描：只读才能开花、专用装备；这个品级还没看过装备的（第一个）再读「装备」，同品级的以后都按它写；技能等级按角色等级写。"""
         ref = self.out.equip_ref.get(s.rank) if self.fast and s.rank is not None else None
-        d = self.pages.unit(fast=True, equip=ref is None) if self.fast else self.pages.unit()
+        fails = self.__dict__.setdefault("equip_fails", {})        # 快速扫描：每个品级装备页签连着没打开几次
+        tries = fails.get(s.rank, 0) if self.fast else 0
+        d = self.pages.unit(fast=True, equip=ref is None and tries < EQUIP_TRIES) if self.fast else self.pages.unit()
         h = d.get("header") or {}
         for key in ("level", "rank", "love"):
             lo, hi = LIMITS[key]
@@ -578,6 +584,10 @@ class Scan:
                 if s.equip is not None and s.rank is not None and s.rank not in self.out.equip_ref:   # 这个品级第一个看了装备的：同品级的以后都按它写
                     self.out.equip_ref[s.rank] = (unit.name if unit is not None else (s.text or "？"), list(s.equip))
                     self.ref_now = True
+                elif s.equip is None and s.rank is not None and "equip" in d.get("tried", ()):
+                    fails[s.rank] = fails.get(s.rank, 0) + 1
+                    if fails[s.rank] == EQUIP_TRIES:
+                        self.log.say(f"  品级 {s.rank} 的角色连着 {EQUIP_TRIES} 个装备页签都没打开：这个品级后面的角色不再去开，装备按没读到算（画面存了）。")
         else:
             s.skills = {k: v for k, v in (d.get("skills") or {}).items() if 1 <= v <= 400}
             s.equip = d.get("equip")
@@ -598,7 +608,11 @@ class Scan:
             why.append(("notmax", "star"))
         ue = d.get("ue")
         if ue is not None and ue["level"] is None:
-            why.append(("grey" if ue.get("grey") else "noue" if ue["none"] else "unread", "ue"))
+            why.append(("grey" if ue.get("grey") else "off" if ue.get("off") else "noue" if ue["none"] else "unread", "ue"))
+        if ue is not None and ue.get("label"):
+            why.append(("uelabel", "ue"))                # 整屏没读出等级、单独裁下来读出来的：留两张核对读得对不对
+        if unit is not None and unit.ue2 and s.ue2 is not None and s.ue2 < 0:
+            why.append(("ue2none", "ue"))                # 游戏资料里有专武 2、记成了没有：留两张核对是真没做还是没认出来
         if len(s.skills) < 4:
             why.append(("skills", "skill"))
         if s.equip and any(e is None for e in (s.equip[1], s.equip[3], s.equip[5])):

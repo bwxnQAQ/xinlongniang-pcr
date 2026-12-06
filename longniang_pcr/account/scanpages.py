@@ -123,7 +123,7 @@ class Pages:
     def open_tab(self, tab: str, cur: tuple) -> tuple | None:
         """把右边面板换到 tab。换不过去返回 None（这一页签这一次不读）。"""
         for attempt in range(LOOKS):
-            if R.which_tab(cur[2]) == tab:
+            if R.which_tab(cur[2], cur[1]) == tab:
                 return cur
             if attempt in (0, 3):
                 it = R.find_text(cur[2], R.TABS[tab], x0=R.PANEL_X, y1=118)
@@ -139,14 +139,14 @@ class Pages:
         """把现在这个角色的页签读一遍。读不到的项不在结果里（或者是 None）。
         fast：快速扫描，只看才能开花、专用装备（见 FAST_ORDER）；equip：再看「装备」（这个品级第一个角色，同品级的都按它算）。"""
         cur = self.look(unit_page=True)
-        now = R.which_tab(cur[2]) or ""
+        now = R.which_tab(cur[2], cur[1]) or ""
         if not fast:
             order = TAB_ORDER.get(now, TAB_ORDER["equip"])
         elif equip and now == "equip":                  # 已经停在「装备」上：先读它，再去另外两页
             order = ("equip", "star", "ue")
         else:
             order = FAST_ORDER.get(now, FAST_ORDER["star"]) + (("equip",) if equip else ())
-        out: dict[str, Any] = {"header": R.header(cur[2]), "missed": []}
+        out: dict[str, Any] = {"header": R.header(cur[2]), "missed": [], "tried": order}
         self.views = {}                                   # 这个角色每个页签读的时候的画面和读到的字（主流程挑着留样本）
         for tab in order:
             got = self.open_tab(tab, cur)
@@ -161,7 +161,7 @@ class Pages:
             if tab == "star":
                 out.update(R.star_tab(items), stars=R.count_big_stars(norm))
             elif tab == "ue":
-                out["ue"] = R.ue_tab(items, norm)         # 等级没读出来时看图标：灰的 = 没装专武
+                out["ue"] = R.ue_tab(items, norm, _img)   # 等级没读出来时：看底下的按钮 / 图标定没装，或者把「等级370」单独裁下来再读
                 out["ue2"] = R.ue2_level(norm, items)
             elif tab == "equip":
                 out["equip"] = R.equip_slots(norm)
@@ -181,7 +181,7 @@ class Pages:
             self.swipe(a, b, "技能名单往" + ("下" if down else "上") + "翻")
             self.sleep(0.6)
             cur = self.look(unit_page=True)
-            if R.which_tab(cur[2]) != "skill":             # 拖完不在技能页了（不该发生）：不读了
+            if R.which_tab(cur[2], cur[1]) != "skill":     # 拖完不在技能页了（不该发生）：不读了
                 break
             for k, v in R.skill_tab(cur[2]).items():
                 skills.setdefault(k, v)

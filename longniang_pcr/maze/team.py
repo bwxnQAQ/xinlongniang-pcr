@@ -675,20 +675,19 @@ def on_equip(ctx: Ctx, seen: Seen) -> None:
 
 
 def on_autoequip(ctx: Ctx, seen: Seen) -> None:
-    """「自动特别装备设定」：每次运行第一次见到时核对四个优先属性值和那个勾（2026-12-02 14:19 用户定），不对就停，不自己改。"""
+    """「自动特别装备设定」：照玩家在游戏里选好的来（四个优先属性值按什么排、勾不勾那个勾都跟着玩家，2026-12-06 用户定），直接点「确认」。
+    每次运行第一次见到时把选的是什么读出来写进记录（只读不改；以前不是四个「稀有度」就停下，玩家选了别的排序就卡住）。"""
     if not ctx.services.get("autoequip_checked"):
-        if not ocr.available():
-            halt(ctx, seen, "autoequip_noocr", "读字的组件没装好，核对不了「自动特别装备设定」，停下（不勾「编完队自动装备特别装备」就不会走到这里）")
-        norm = to_norm(seen.img)
-        items = [(str(t), tuple(int(v) for v in b), float(sc)) for t, b, sc in ocr.read_items(norm) if float(sc) >= 0.5]
-        why = EXS.autoequip_problem(norm, items)
-        if why:
-            halt(ctx, seen, "autoequip_settings", f"「自动特别装备设定」不是工具要的样子：{why}。请在这个框里把四个优先属性值都选「稀有度」、"
-                 "勾上「选择其他角色装备中的特别装备」，点「确认」以后再点「接着打」")
         ctx.services["autoequip_checked"] = True
-        ctx.log.say("      核对过「自动特别装备设定」：四个优先属性值都是「稀有度」，勾着「选择其他角色装备中的特别装备」。")
-        ctx.log.event("autoequip_settings", ok=True)
-    if tap_key(ctx, seen, "autoequip.ok", "确认（自动装备）") != "changed":
+        if ocr.available():
+            norm = to_norm(seen.img)
+            items = [(str(t), tuple(int(v) for v in b), float(sc)) for t, b, sc in ocr.read_items(norm) if float(sc) >= 0.5]
+            got = EXS.autoequip_settings(norm, items)
+            ctx.log.say(f"      「自动特别装备设定」照你在游戏里选的来：{EXS.describe_autoequip(got)}。")
+            ctx.log.event("autoequip_settings", rows=got["rows"], other=got["other"])
+        else:
+            ctx.log.say("      「自动特别装备设定」照你在游戏里选的来（读字的组件没装好，没读出选的是什么）。")
+    if tap_key(ctx, seen, "autoequip.ok", "确认（自动装备，照你选的设定）") != "changed":
         ctx.services["auto_equipped"] = True
 
 

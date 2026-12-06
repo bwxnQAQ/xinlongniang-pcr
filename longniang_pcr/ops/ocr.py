@@ -274,9 +274,22 @@ def cut(img: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
 
 
 def ink_of(crop: np.ndarray, ink: str, soft: bool = False) -> np.ndarray:
-    """哪些像素是笔画（0～1）。white：带描边的白字（名字横条、敌人的名字）；dark：浅底上的深色字（对话框里的名字）。
+    """哪些像素是笔画（0～1）。white：带描边的白字（名字横条、敌人的名字）；dark：浅底上的深色字（对话框里的名字）；
+    halo：带白边的深灰字直接压在花花绿绿的画上（专武图标上的「等级370」）——只算挨着白边的、不带颜色的深色像素，
+    画里的深色线条（多半带颜色、旁边不是白边）不算（2026-12-06：图标的画会把整屏读字搅乱）。
     soft=False 卡得严，用来找字在哪（不会把横条的圆角、背景里的亮块算进来）；soft=True 把笔画边上半透明的那一圈也算上，
     描出来的字更粗更完整，用来给 OCR 读。"""
+    if ink == "halo":
+        import cv2
+
+        mx = crop.max(axis=2).astype(np.float32)
+        lo = 150.0 if soft else 125.0
+        dark = np.clip((lo + 30.0 - mx) / 30.0, 0.0, 1.0)
+        grey = (crop.max(axis=2).astype(np.int16) - crop.min(axis=2)) < 60
+        white = (crop.min(axis=2) > 205).astype(np.uint8)
+        r = max(2, int(round(crop.shape[0] / 14.0)))         # 截图越大笔画越粗：笔画正中离白边也越远，挨着的范围跟着放宽，不然字是空心的
+        near = cv2.dilate(white, np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+        return dark * (near & grey)
     if ink == "white":
         lo, span = (140.0, 75.0) if soft else (175.0, 60.0)
         return np.clip((crop.min(axis=2).astype(np.float32) - lo) / span, 0.0, 1.0)
@@ -331,15 +344,42 @@ def _tall_enough(img: np.ndarray, want: int = 48) -> np.ndarray:
     return cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
 
 
+def _drop_lines(ink: np.ndarray) -> np.ndarray:
+    """笔画图里去掉细长的线（图标的框线、框的圆角、画里的长描边）：一条线又长又空（外框里大半是空的），字的一笔一划连成的块没那么空。"""
+    import cv2
+
+    solid = (ink > 0.35).astype(np.uint8)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(solid, 8)
+    H, W = ink.shape
+    bad = np.zeros(n, bool)
+    for j in range(1, n):
+        _x, _y, w, h, a = st[j]
+        long_ = w >= 0.45 * W or h >= 0.8 * H
+        if long_ and a < 0.18 * w * h:
+            bad[j] = True
+    if not bad.any():
+        return ink
+    return np.where(bad[lab], 0.0, ink)
+
+
 def line_images(crop: np.ndarray, ink: str | None, max_lines: int = 1) -> list[dict[str, Any]]:
-    """把一小块分成一行一行：每行给出 白底黑字的图（bw）、原图（raw）、字有多高（h）。分不出来返回 []。"""
+    """把一小块分成一行一行：每行给出 白底黑字的图（bw）、原图（raw）、字有多高（h）、字在这一块里的范围（box）、
+    笔画占这一行多少（dens）、有几块和这一行差不多高的笔画（glyphs，大致是几个字）。分不出来返回 []。
+    ink="halo"（压在画上的白边深灰字）：小图先放大两倍再描（720p 截图上笔画才两个像素宽，先描再放大是锯齿），细长的线（框线）去掉。"""
     import cv2
 
     if not ink or crop.size == 0:
         return []
+    if ink == "halo" and crop.shape[0] < 40:
+        crop = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     soft = ink_of(crop, ink, soft=True)
+    hard = ink_of(crop, ink)
+    if ink == "halo":
+        hard = _drop_lines(hard)
+        core = cv2.dilate((hard > 0.5).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        soft = _drop_lines(soft) * core                 # 浅灰的细线（白底板的边、框的淡边）没有深色的芯：描字时不要（会读成「370|」）
     out = []
-    found = bands(ink_of(crop, ink), max_lines)
+    found = bands(hard, max_lines)
     for i, b in enumerate(found):
         x0, y0, x1, y1 = _pad_box(b, crop.shape)
         if i > 0:                                   # 两行字挨得近：留白不要伸到上一行 / 下一行的笔画里
@@ -349,7 +389,11 @@ def line_images(crop: np.ndarray, ink: str | None, max_lines: int = 1) -> list[d
         bw = (255.0 - soft[y0:y1, x0:x1] * 255.0).astype(np.uint8)
         edge = max(4, (b[3] - b[1]) // 4)
         bw = cv2.cvtColor(cv2.copyMakeBorder(bw, edge, edge, edge, edge, cv2.BORDER_CONSTANT, value=255), cv2.COLOR_GRAY2BGR)
-        out.append({"bw": _tall_enough(bw), "raw": _tall_enough(np.ascontiguousarray(crop[y0:y1, x0:x1])), "h": b[3] - b[1]})
+        band = hard[b[1]:b[3], b[0]:b[2]] > 0.5
+        n_c, _lab, st, _cen = cv2.connectedComponentsWithStats(band.astype(np.uint8), 8)
+        glyphs = sum(1 for j in range(1, n_c) if st[j][3] >= 0.6 * (b[3] - b[1]))
+        out.append({"bw": _tall_enough(bw), "raw": _tall_enough(np.ascontiguousarray(crop[y0:y1, x0:x1])), "h": b[3] - b[1],
+                    "box": b, "shape": crop.shape[:2], "dens": float(band.mean()) if band.size else 0.0, "glyphs": glyphs})
     return out
 
 
@@ -369,15 +413,18 @@ def on_canvas(img: np.ndarray, text_h: float, fill: Any = None) -> np.ndarray:
 
 
 def label_reads(img: np.ndarray, box: tuple[int, int, int, int], ink: str | None = "white", lines: int = 1,
-                prefer: str | None = None) -> Iterator[tuple[str, str]]:
+                prefer: str | None = None, need_rows: bool = False) -> Iterator[tuple[str, str]]:
     """读一块已知位置的字，几种读法轮着来，每种给出 (读法, 读到的字)。调用方拿去核对，对上了就不用往下要了。
 
-    ink：这一块的字是什么样的（white / dark / None = 不知道，整块当一行）；lines：最多几行；prefer：上次哪种读法读对了，这次先试它。
+    ink：这一块的字是什么样的（white / dark / halo / None = 不知道，整块当一行）；lines：最多几行；prefer：上次哪种读法读对了，这次先试它；
+    need_rows：按 ink 找不到一行像样的字就不读（不拿整块原图去碰运气——画上的花纹会读出一两个数字来）。
     """
     crop = cut(img, box)
     if crop.size == 0 or crop.shape[0] < 6 or crop.shape[1] < 6 or not available():
         return
     rows = line_images(crop, ink, lines)
+    if need_rows and not rows:
+        return
     guess_h = max(r["h"] for r in rows) if rows else crop.shape[0] * 0.6
     plans: list[tuple[str, Callable[[], str]]] = []
     if rows:
