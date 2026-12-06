@@ -14,6 +14,8 @@ from longniang_pcr.maze.loop import Ctx, Page
 
 BUTTON_WAITS = 6            # 页面刚出来时「选择」按钮还在飞进来：最多等这么多轮
 CARD_WAITS = 4              # 卡片、图标还没到位：最多等这么多轮
+SETTLE_PX = 3.0             # 三个「选择」按钮上下差这么多以内（1280×720 的像素）算卡片停稳了
+SETTLE_WAITS = 8            # 卡片还没停稳（或者按钮还不到三个）：最多等这么多轮，每轮 0.25 秒；等够了照现在的读
 
 
 def _buttons(ctx: Ctx, seen: Seen, what: str) -> list | None:
@@ -28,6 +30,25 @@ def _buttons(ctx: Ctx, seen: Seen, what: str) -> list | None:
     ctx.keep_going()
     ctx.r.pause(0.6)
     return None
+
+
+def _settled(ctx: Ctx, btns: list) -> bool:
+    """三张卡停稳了再读（2026-12-06 排查包 183019：三张卡一张接一张滑上来，第 3 张最后到——读的时候它还低一截，
+    名字一个字也没读到（两次招募、一次遗物、一次印记）；还有一次第 2 张的星星数成了 2 颗，跟读对了的名字「抗铁护甲」（★1）对不上，
+    名字也就不要了）。名字、星星都按停稳以后的位置读，三个「选择」按钮跟着卡片走：不在一条线上、或者还不到三个，就等一下再看。"""
+    t = ctx.state.tmp
+    if t.settle_tries >= SETTLE_WAITS:
+        return True
+    try:
+        ys = [float(b[1]) + float(b[3]) / 2 for b in btns]
+    except (TypeError, ValueError, IndexError):
+        return True                                  # 不是框（自测里假的按钮）：不管
+    if len(ys) >= 3 and max(ys) - min(ys) <= SETTLE_PX:
+        return True
+    t.settle_tries += 1
+    ctx.keep_going()
+    ctx.r.pause(0.25)
+    return False
 
 
 def _not_ready(ctx: Ctx) -> bool:
@@ -50,7 +71,7 @@ def on_recruit(ctx: Ctx, seen: Seen) -> None:
     """角色加入奖励：三张卡各是谁，问判断模块招哪个。"""
     s, t = ctx.state, ctx.state.tmp
     btns = _buttons(ctx, seen, "角色加入奖励")
-    if btns is None:
+    if btns is None or not _settled(ctx, btns):
         return
     seats = ctx.eyes.recruits(seen.img)
     if all(seat.unit is None for seat in seats) and _not_ready(ctx):
@@ -72,7 +93,7 @@ def on_item(ctx: Ctx, seen: Seen) -> None:
     """获得道具的机会：连结印记或者迷宫遗物，三选一。"""
     s, t = ctx.state, ctx.state.tmp
     btns = _buttons(ctx, seen, "获得道具的机会")
-    if btns is None:
+    if btns is None or not _settled(ctx, btns):
         return
     marks = ctx.eyes.marks(seen.img)
     if any(m is not None for m in marks):
