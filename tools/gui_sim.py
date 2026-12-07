@@ -166,6 +166,8 @@ class SimKeeper:
             if ok:
                 got = f"，这一次下载了 {sim.net.files} 个资源文件（{SZ.mb(sim.net.bytes)} MB）" if sim.net is not None and sim.net.files else ""
                 self.note(f"  模拟程序热身好了（{time.time() - t0:.0f} 秒{got}）。")
+                if sim.warm_report is not None and sim.warm_report.text():
+                    self.note(f"  热身：{sim.warm_report.text()}")
                 if sim.warm_failed:
                     self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}），真用到时模拟程序会再下。")
         except SimDown as e:                       # 模拟程序退出了、资源连着下不成、很久没动静：原因写在界面「模拟」那一行

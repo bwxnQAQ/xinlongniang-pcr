@@ -105,9 +105,9 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
     def stopped() -> bool:
         return bool(stop_file) and os.path.exists(stop_file)
     if sim.status.warm != sim.warm_key(account):
-        log.say(f"  模拟程序热身：账号里的角色和难度 {difficulty} 的全部关卡各打一场（{total} 场），让它把要用的资源先读进来。"
-                "这台电脑上第一次用还要从日服的服务器下载（每个角色好几个文件），网速慢的话要几十分钟；"
-                "下载进度会写在这里，下过的以后不用再下。")
+        log.say(f"  模拟程序热身（{total} 场）：{sim.warm_outline(account, difficulty)}。让它把跑的时候要用的资源先全读进来："
+                "这台电脑上第一次用还要从日服的服务器下载（要开代理的话这时开着），网速慢的话要几十分钟，下载进度会写在这里；"
+                "下过的存在电脑上，热完以后跑的时候就不用再连日服的服务器（账号、游戏数据有更新时，下一次热身还要下新东西）。")
     try:
         ok = sim.warm_up(account, difficulty, progress=prog, stop=stopped)
     except SimDown as e:
@@ -120,6 +120,8 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
         log.say("  已停止：热身没做完（已经下好的资源存在电脑上了，下次接着来）。" if stopped() else "  × 模拟程序热身没做完。")
         sim.close()
         return None
+    if sim.warm_report is not None and sim.warm_report.text():
+        log.say(f"  热身：{sim.warm_report.text()}")
     if sim.warm_failed:
         log.say(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}）。"
                 "不挡着开打，真用到那几个角色时模拟程序会再下。")

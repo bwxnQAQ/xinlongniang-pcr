@@ -25,6 +25,7 @@ from longniang_pcr import sizes as SZ
 GOT = re.compile(r"file (\S+) downloaded from \S+ in (\d+)ms, bytes=(\d+)")
 GAVE_UP = re.compile(r"file (\S+) download failed from ")
 TRY_FAILED = re.compile(r"download attempt \d+/\d+ failed for ")
+STUCK = re.compile(r"battle stuck detected")      # 一场战斗算了 60 秒还没完：模拟程序自己放弃这一场（PCRCalculatorServer/ThreadController.cs）
 ADDR = re.compile(r"\((\[[0-9A-Fa-f:]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d{1,5})\)")
 URL = re.compile(r"\s*(?:for |from )?https?://\S+")
 REFUSED = ("积极拒绝", "actively refused", "Connection refused", "(10061)")
@@ -89,6 +90,7 @@ class NetWatch:
         self.why = ""                             # 最近一次失败的原因
         self.cause = ""                           # 最近一次说得出原因的失败（「操作已取消」这种只是等太久了，不算）
         self.refused = ""                         # 最近一次「拒绝连接」的地址（例 127.0.0.1:12334）
+        self.stuck_battles = 0                    # 模拟程序自己放弃了几场（一场算了 60 秒还没完）
         self.last = clock()                       # 日志最近一次有新内容的时候
 
     def _size(self) -> int:
@@ -122,6 +124,9 @@ class NetWatch:
         return len(lines)
 
     def _line(self, line: str) -> None:
+        if STUCK.search(line):
+            self.stuck_battles += 1
+            return
         m = GOT.search(line)
         if m:
             self.files += 1
