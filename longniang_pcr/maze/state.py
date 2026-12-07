@@ -61,6 +61,7 @@ class Scratch:
     glow_search: int = 0                         # 一直没看到发光的格子、拖地图去找过几次
     pending_ly: int | None = None                # 正要走上去的那一格在哪一行
     pending_kind: str | None = None              # 地图上看那一格是什么（normal / extreme / boss / None = 非战斗或没认出来）
+    fix_wait: int = 0                            # 眼前的格子和记着的位置对不上：先等了几轮再看（画面可能还在变）
     join_tries: int = 0                          # 「角色加入」上名字还没显示全，等了几次
     join_done: bool = False                      # 这一个「角色加入」已经记过了
     choice_tries: int = 0                        # 三选一页面上的字还没显示全，等了几次
@@ -106,6 +107,7 @@ class RunState:
     area_map: AreaMap | None = None
     route: Route | None = None
     blind: bool = False                          # 这个区域的全图没看成（拖动量不出挪了多少……）：按眼前能走的格子挑，到下个区域再看全图
+    resurveys: int = 0                           # 这个区域里因为「走不到尽头」从人物现在的位置重新看了几遍全图
     # ---- 战斗 ----
     fight: Fight | None = None
     # 单队的「队伍编组」（普通、极难战斗用的那一队）里现在编着谁：这一局里工具自己编好、开打前记下的（「普通战斗不换队」用）。
@@ -178,7 +180,7 @@ class RunState:
     # ---- 走到哪了 ----
     def enter_area(self, area: int) -> None:
         self.area, self.col, self.cur_ly, self.area_map, self.route = area, 0, None, None, None
-        self.area_moves, self.blind = [], False
+        self.area_moves, self.blind, self.resurveys = [], False, 0
 
     def step_on(self, kind: str, ly: int | None) -> None:
         """走上了一格。"""

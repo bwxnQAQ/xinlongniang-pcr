@@ -69,7 +69,8 @@ NO_SCREEN = PAY_WORDS + ("撤退", "放弃", "报酬", "通行证", "门票", "�
                          "出售", "删除", "重置", "设定", "设置", "菜单", "退出", "结算", "登录", "账号")
 NO_POKE_SCREEN = ("选择", "选项", "确认", "确定", "取消", "挑战", "出发", "更新", "领取")
 CALM_WORDS = ("强化型", "（强化）", "(强化)")      # 职能「强化型」、遗物系列「强化」：是名字，不是「强化」按钮
-IN_RUN = ("close", "skip", "info", "goaway", "relic_result", "battle_resume", "screen_tap", "screen_poke")   # 「换日 / 掉线后走回迷宫」没开时也做的几样
+IN_RUN = ("close", "skip", "info", "goaway", "relic_result", "battle_resume", "screen_tap", "screen_poke",   # 「换日 / 掉线后走回迷宫」没开时也做的几样
+          "retry")     # 连接出错点「重试」：原地再试一次，不出这一局（2026-12-07 排查包 184829：移动时弹「错误代码：4」，以前要等你手动点）
 BATTLE_PAGES = ("battle",)                      # 最后认出的页面是这些：还在战斗里，整页的通用办法不动手（战斗中只点全 SET 和四倍速）
 FG_AFTER, FG_GAP = 8.0, 10.0                    # 画面连着这么久认不出才去问系统“游戏还在不在前台”；两次询问至少隔这么久
 ACT_GAP = 2.5                                   # 认不出的画面至少等这么久再动手（弹窗有弹出动画，加载有一闪而过的画面）
@@ -419,6 +420,9 @@ class Recovery:
             raise Halt(f"处理系统弹窗 / 回迷宫的路上已经点了 {MAX_ACTS} 下还没走回去，停下")
         if act.kind in ("daychange", "neterr", "title") and not self.recovering:
             self.begin({"daychange": "游戏换日了（每天 5 点）", "neterr": "和服务器的连接出了问题", "title": "游戏回到了标题画面"}[act.kind])
+        if act.kind == "retry" and not self.recovering:
+            shot = self.r.log.shot(seen.img, "net_retry", png=True)
+            self.r.log.say(f"      游戏弹出连接出错的提示（读到的字：{'、'.join(texts[:6])}）：点「重试」原地再试一次，不出这一局。截图存了（{shot}）。")
         if act.kind == "relic_result":
             self.r.log.say(f"      {act.label.replace('关闭（', '', 1).rstrip('）')}。")
         if act.kind == "battle_resume":

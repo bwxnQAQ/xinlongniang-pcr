@@ -9,6 +9,7 @@ from longniang_pcr.ui import console
 from longniang_pcr.maze import events
 from longniang_pcr.maze.survey import Survey, SurveyFailed
 from longniang_pcr.ops.layout import BOX
+from longniang_pcr.maze import route as RT
 from longniang_pcr.maze.route import KIND_NAMES, AreaMap, Need, Route, best_route, row_name, tile_values
 from longniang_pcr import paths
 from longniang_pcr.ops.runner import Halt, Seen
@@ -27,6 +28,9 @@ IDLE_LIMIT = 6              # 地图上连着这么多次没看到发光的格�
 GLOW_SEARCHES = 2           # 停之前拖地图去找发光的格子，最多找几回
 GLOW_RIGHT, GLOW_LEFT = 4, 6    # 找一回：先一列一列往右拖（看左边，人物一般在左边）几次，再一列一列往左拖几次
 ROW_SNAP = 12               # 发光格子的行高和看全图时记的差这么多以内，算同一行
+FIX_WAITS = 1               # 眼前的格子和记着的位置对不上：先等这么多轮再看一眼（画面可能还在变），还是一样才改位置
+OWN_WAITS = 3               # 发光的只有人物脚下那一格：这一格的内容多半还没完（印记、遗物格拿完东西以后「角色加入」「获得道具」还要再弹），多等几轮
+RESURVEYS = 1               # 一个区域里「从这里走不到尽头」时，最多从人物现在的位置重新看几遍全图；还不行就按眼前能走的格子挑
 MARKS_WANTED = 2            # 「第一层没有双角色格就重开」：要踩到几个印记格
 EXTREMES_WANTED = 2         # 「第四层没有双极难就重开」：要踩到几个极难
 BATTLE_KINDS = ("normal", "extreme", "boss")
@@ -97,6 +101,8 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     if t.pending_ly is not None and ctx.came_from not in STILL_WALKING and s.area_map is not None:
         _implicit_step(ctx)
     _maybe_pause(ctx, seen)
+    if _check_position(ctx, view, rc):
+        return None
     tile = _choose_tile(ctx, rc)
     if tile is None:
         return None
@@ -105,7 +111,11 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     r.log.say(f"      能走的格子有 {len(rc)} 个（{'、'.join(x.row_name + ':' + KIND_NAMES.get(x.label, '？') for x in rc)}）"
               + (f"；按路线走{tile.row_name}边，后面是 {s.route.text()}" if s.route and s.route.path else ""))
     t.pending_ly, t.pending_kind = tile.ly, tile.label
-    tap_wait(ctx, seen, tile.tap_box, f"第 {len(s.moves) + 1} 格：{tile.row_name}边那格（{KIND_NAMES.get(tile.label, '？')}）", think=True)
+    if tap_wait(ctx, seen, tile.tap_box, f"第 {len(s.moves) + 1} 格：{tile.row_name}边那格（{KIND_NAMES.get(tile.label, '？')}）", think=True) == "changed":
+        # 没点成（点之前画面已经变了）：这一格不算「点了」，回到地图时也就不会当成「没弹确认就进去了」记一步
+        # （2026-12-07 排查包 185347：印记格拿完印记，地图先露一下、人物脚下那格还亮着，点它之前弹出了「角色加入」；
+        #  以前这里还记着「点了这一格」，关掉「角色加入」回到地图就多记了一步，往后差一列，当成「走不到尽头」撤退了）
+        t.pending_ly, t.pending_kind = None, None
     return None
 
 
@@ -286,19 +296,40 @@ def _plan(ctx: Ctx, col: int, starts: list[int]) -> Route:
 
 
 def _accept(ctx: Ctx, route: Route) -> bool:
-    """路线能不能走。不能走：安排撤退（勾的重开选项不满足 → 重开；地图没看准、走不到尽头 → 不重开，停下）。"""
+    """路线能不能走。勾的重开选项不满足 → 撤退重开（你勾的）。从这里走不到尽头（地图没看准、位置记错了）→ 不撤退，补救（_route_lost）。"""
     s = ctx.state
     s.route = route
     if route.ok:
         if route.unsure:
             ctx.log.say("      这张图上有没认出来的格子，分不清勾的重开选项满不满足：不为这个重开。")
         return True
+    if route.dead_end:
+        _route_lost(ctx)
+        return False
     why = f"区域 {s.area}：{route.why}"
     option = _reroll_label(ctx)
-    ctx.log.say(f"      {why}" + (f"（勾了「{option}」）" if option else "") + "：撤退" + ("重开。" if not route.dead_end else "。"))
+    ctx.log.say(f"      {why}" + (f"（勾了「{option}」）" if option else "") + "：撤退重开。")
     ctx.log.event("restart", **events.restart(层=s.area, 列=s.col, 原因=route.why, 选项=option, 第几次重开=ctx.services.get("restarts", 0)))
-    s.want_retreat(why, restart=not route.dead_end)
+    s.want_retreat(why, restart=True)
     return False
+
+
+def _route_lost(ctx: Ctx) -> None:
+    """照记下的地图从这里走不到尽头：地图没看准，或者我记的位置不对（重新定位也没定下来）。
+    以前这里直接撤退，这一趟就没了（2026-12-07 排查包 184829：位置记错一列，当成「走不到尽头」撤退了）。
+    现在不撤退（2026-12-07 你说的「就算出现问题也不要结束，找找补救方法继续」）：先从人物现在的位置往后重新看一遍全图
+    （和接手进行中的一局时一样，人物这一列算第 0 列）；重新看过还是走不到尽头，这个区域按眼前能走的格子挑分值最高的走。"""
+    s = ctx.state
+    if s.resurveys < RESURVEYS:
+        s.resurveys += 1
+        ctx.log.say(f"      区域 {s.area}：照记下的地图从这里走不到尽头（地图没看准，或者我记的位置不对）。"
+                    "不撤退：从人物现在的位置往后重新看一遍全图，再排路线。")
+        ctx.log.event("route_lost", area=s.area, col=s.col, then="resurvey")
+        s.area_map, s.mid_area, s.route, s.col, s.cur_ly = None, True, None, 0, None
+        ctx.keep_going()
+        return
+    ctx.log.event("route_lost", area=s.area, col=s.col, then="blind")
+    _go_blind(ctx, "重新看过一遍全图，从这里还是走不到尽头")
 
 
 def _reroll_label(ctx: Ctx) -> str:
@@ -368,8 +399,61 @@ def _implicit_step(ctx: Ctx) -> None:
     ctx.log.event("implicit_step", col=s.col, ly=row, tile=kind)
 
 
+def _check_position(ctx: Ctx, view, rc: list) -> bool:
+    """选下一格之前核对位置：眼前看到的格子和「照我记的，发光的是第 几 列」对不上两格以上，照看全图记下的地图重新定位。
+    返回 True = 这一轮先不点，等一下再看。
+    2026-12-07 排查包 184829：确认移动到事件格以后游戏弹「错误代码：4 请求处理异常」，你手动点过去，人物其实没动；
+    我却在点确认时就记了这一步，往后一直差一列——把出发点后面那一列当成了下一列，点进了另一格事件；
+    回到地图时发光的格子落不到「下一列」的行上，当成「走不到尽头」撤退了。
+    改位置之前先等一轮再看一眼（画面可能还在变）。发光的只有人物脚下那一格时多等几轮：那是这一格的内容还没完
+    （2026-12-07 排查包 185347：印记格拿完印记，地图先露一下、人物脚下那格还亮着，两三秒后才弹「角色加入」），
+    等它弹出来、处理完，回到地图位置就对上了；一直不弹才照眼前的格子改位置。"""
+    s, t = ctx.state, ctx.state.tmp
+    if ctx.came_from != "map":                   # 中间换过页面（弹了别的东西）：重新数
+        t.fix_wait = 0
+    m = s.area_map
+    if m is None or s.blind or not rc or not m.rows:
+        return False
+    got = RT.locate(m, TL.columns(view.tiles), float(rc[0].x), s.col + 1, EDGE_THR, dx=float(TL.COL_DX), snap=ROW_SNAP)
+    if got is None:
+        t.fix_wait = 0
+        return False
+    # 像是人物脚下那一格还亮着：发光的就是人物站的那一列、只亮一格、就在人物那一行，左边一列没看到人物，那一格的图标也被人物挡着认不出
+    own = (got.col == s.col - 1 and len(rc) == 1 and s.cur_ly is not None and abs(rc[0].ly - s.cur_ly) <= ROW_SNAP
+           and not got.seen_player and not rc[0].kind)
+    if t.fix_wait < (OWN_WAITS if own else FIX_WAITS):
+        t.fix_wait += 1
+        if t.fix_wait == 1:
+            ctx.log.say("      发光的只有人物脚下这一格（这一格的内容可能还没完，后面还要弹「角色加入」「获得道具」这类）：先不点，等它弹出来。" if own
+                        else "      眼前能走的格子和我记的位置对不上：先不点，等一下再看一眼（画面可能还在变）。")
+            ctx.log.event("position_doubt", area=s.area, col=s.col, own=own, now=got.col, hits=got.hits, misses=got.misses)
+        ctx.r.wait_leave("map", 3.0)
+        ctx.keep_going()
+        return True
+    t.fix_wait = 0
+    old, d = s.col, got.col - s.col
+    undone: list[str] = []
+    if d < 0:
+        n = min(-d, len(s.area_moves))
+        undone = s.area_moves[len(s.area_moves) - n:]
+        del s.area_moves[len(s.area_moves) - n:]
+        del s.moves[len(s.moves) - n:]
+    else:
+        s.area_moves.extend(["unknown"] * d)
+        s.moves.extend(["unknown"] * d)
+    s.col, s.cur_ly, s.route = got.col, got.ly, None
+    where = "出发点" if got.col == 0 else f"第 {got.col} 列" + (f"{row_name(got.ly)}边那格" if got.ly is not None else "")
+    ctx.log.say(f"      注意：眼前能走的格子和我记的位置对不上（照我记的，发光的该是第 {old + 1} 列，有 {got.misses} 格对不上）。"
+                f"照看全图记下的地图重新定位：发光的是第 {got.col + 1} 列（对上了 {got.hits} 格），人物在{where}。"
+                + (f"前面记的 {-d} 步其实没走成（{'、'.join(KIND_NAMES.get(k, k) for k in undone)}），不算。" if d < 0
+                   else f"中间有 {d} 步我没看到，按没认出的格子记。"))
+    ctx.log.event("position_fix", area=s.area, was=old, now=got.col, ly=got.ly, hits=got.hits, misses=got.misses, moves=len(s.moves))
+    return False
+
+
 def _choose_tile(ctx: Ctx, rc: list):
-    """按路线选下一格。返回 None = 路线不能走，已经安排撤退。全图没看成的区域按眼前能走的格子挑。"""
+    """按路线选下一格。返回 None = 这一下不点格子（勾的重开选项不满足、安排了撤退重开；或者要重新看一遍全图）。
+    全图没看成、重新看过还走不到尽头的区域，按眼前能走的格子挑。"""
     if ctx.state.blind:
         return _blind_pick(ctx, rc)
     s, m = ctx.state, ctx.state.area_map
@@ -387,11 +471,13 @@ def _choose_tile(ctx: Ctx, rc: list):
             ctx.log.say(f"      注意：看全图时判断从这格能去 {'/'.join(row_name(y) for y in guess) or '（无）'}，"
                         f"实际发光的是 {'/'.join(row_name(y) for y in glow)}，以实际为准。")
             ctx.log.event("edge_mismatch", area=s.area, col=s.col, ly=s.cur_ly, guess=guess, glow=glow)
+    clash = sum(1 for ly, x in by_row.items() if x.kind and m.kind(s.col + 1, ly) and x.kind != m.kind(s.col + 1, ly))
     for ly, x in by_row.items():                 # 走到跟前看得更清楚：补上这一列的格子类型
-        m.set_tile(s.col + 1, ly, x.kind, True)
+        if clash < RT.MISS_TO_DOUBT or not m.kind(s.col + 1, ly):
+            m.set_tile(s.col + 1, ly, x.kind, True)   # 两格以上对不上多半是位置不对（重新定位又拿不准）：记下的类型不改，只补没记的
     route = _plan(ctx, s.col + 1, glow)
     if not _accept(ctx, route):
-        return None
+        return _blind_pick(ctx, rc) if s.blind else None
     want = route.row_for(s.col + 1)
     return by_row[want] if want in by_row else min(rc, key=lambda x: abs(x.ly - want))
 
