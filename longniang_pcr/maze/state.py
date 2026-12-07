@@ -105,6 +105,7 @@ class RunState:
     # ---- 地图和路线 ----
     area_map: AreaMap | None = None
     route: Route | None = None
+    blind: bool = False                          # 这个区域的全图没看成（拖动量不出挪了多少……）：按眼前能走的格子挑，到下个区域再看全图
     # ---- 战斗 ----
     fight: Fight | None = None
     # 单队的「队伍编组」（普通、极难战斗用的那一队）里现在编着谁：这一局里工具自己编好、开打前记下的（「普通战斗不换队」用）。
@@ -177,7 +178,7 @@ class RunState:
     # ---- 走到哪了 ----
     def enter_area(self, area: int) -> None:
         self.area, self.col, self.cur_ly, self.area_map, self.route = area, 0, None, None, None
-        self.area_moves = []
+        self.area_moves, self.blind = [], False
 
     def step_on(self, kind: str, ly: int | None) -> None:
         """走上了一格。"""

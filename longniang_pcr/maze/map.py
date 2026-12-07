@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from longniang_pcr.ui import console
 from longniang_pcr.maze import events
-from longniang_pcr.maze.survey import Survey
+from longniang_pcr.maze.survey import Survey, SurveyFailed
 from longniang_pcr.ops.layout import BOX
-from longniang_pcr.maze.route import KIND_NAMES, Need, Route, best_route, row_name, tile_values
+from longniang_pcr.maze.route import KIND_NAMES, AreaMap, Need, Route, best_route, row_name, tile_values
 from longniang_pcr import paths
 from longniang_pcr.ops.runner import Halt, Seen
 from longniang_pcr.ops.stop import Stopped
@@ -309,10 +309,14 @@ def _reroll_label(ctx: Ctx) -> str:
 
 
 def _survey(ctx: Ctx, seen: Seen, rc: list) -> None:
-    """进新区域：拖着把整张图看一遍，排路线。"""
+    """进新区域：拖着把整张图看一遍，排路线。看不成（补救过了也不成）不停下：这个区域按眼前能走的格子挑。"""
     s, r = ctx.state, ctx.r
     sv = Survey(r, s.area, EDGE_THR, mid=s.mid_area)
-    m = sv.run(seen)
+    try:
+        m = sv.run(seen)
+    except SurveyFailed as e:
+        _go_blind(ctx, str(e))
+        return
     if m is None:                                # 拖的中途画面变了：回小循环重新看
         return
     s.area_map, s.mid_area = m, False
@@ -323,6 +327,32 @@ def _survey(ctx: Ctx, seen: Seen, rc: list) -> None:
     if _accept(ctx, route):
         r.log.say(f"      路线：{route.text()}（{route.routes} 条走得通的路里得分期望最高的，约 {route.value:.0f} 分）")
         r.log.event("plan", area=s.area, path=[[c, ly] for c, ly in route.path], value=route.value, routes=route.routes, kinds=route.kinds)
+
+
+def _go_blind(ctx: Ctx, why: str) -> None:
+    """看全图没看成：不停下（2026-12-07 你说的「就算出现问题也不要结束，找找补救方法继续」）。
+    这个区域按眼前能走的格子一格一格挑（_blind_pick），勾的重开选项这个区域不管；到下个区域照常看全图。"""
+    s = ctx.state
+    s.area_map, s.mid_area, s.route, s.blind = AreaMap(area=s.area), False, None, True
+    ctx.log.say(f"      区域 {s.area} 的全图没看成（{why}）。不停下：这个区域按眼前能走的格子一格一格挑"
+                "（按每种格子的分值），勾的重开选项这个区域不管；到下个区域再看全图。")
+    ctx.log.event("survey_failed", area=s.area, why=why)
+
+
+def _blind_pick(ctx: Ctx, rc: list):
+    """没有全图时挑下一格：眼前能走的格子里分值最高的（分值和排路线用的一样）；一样高就挑中间那行（往后的路多）。"""
+    s = ctx.state
+    values = tile_values(ctx.cfg["maze"].get("route_values"), s.hud.coins, s.area)
+
+    def kind(x) -> str:
+        return x.kind or x.label or "unknown"
+    for x in rc:
+        s.area_map.set_tile(s.col + 1, x.ly, x.kind, True)
+    best = max(rc, key=lambda x: (values.get(kind(x), values.get("unknown", 0.0)), -abs(x.ly - 416)))
+    ctx.log.say(f"      没有全图：眼前能走的是 {'、'.join(x.row_name + ':' + KIND_NAMES.get(kind(x), '？') for x in rc)}，"
+                f"挑分值最高的{best.row_name}边那格（{KIND_NAMES.get(kind(best), '？')}）。")
+    ctx.log.event("blind_pick", area=s.area, col=s.col + 1, options=[[x.ly, kind(x)] for x in rc], pick=best.ly)
+    return best
 
 
 def _implicit_step(ctx: Ctx) -> None:
@@ -339,7 +369,9 @@ def _implicit_step(ctx: Ctx) -> None:
 
 
 def _choose_tile(ctx: Ctx, rc: list):
-    """按路线选下一格。返回 None = 路线不能走，已经安排撤退。"""
+    """按路线选下一格。返回 None = 路线不能走，已经安排撤退。全图没看成的区域按眼前能走的格子挑。"""
+    if ctx.state.blind:
+        return _blind_pick(ctx, rc)
     s, m = ctx.state, ctx.state.area_map
     known = sorted(m.rows.get(s.col + 1, {}))
 
