@@ -477,9 +477,17 @@ class Eyes:
                     continue
                 texts.append(name)
                 rid = self.relic_by_name(name, cn, stars or None)
-                if rid is None and cn is None:   # 系列徽标没认出来（卡片在浮动）：名字一字不差对得上也算
+                if rid is None:
+                    # 名字一字不差对得上、系列也对（或者系列徽标没认出来——卡片在浮动）：信名字，星数多半数错了。
+                    # 2026-12-07 排查包 205457：「收获之刻」（★3）旁边金色的斧刃被数成第 4 颗星、「抗铁护甲」（★1）数成 3 颗，
+                    # 名字明明读对了却因为「标记数对不上」不认，结果「只选高星」把 ★1 的抗铁护甲当成 ★3 挑走了，
+                    # 之后几次招募也因为「手里有没读出编号的遗物」没法模拟、只能默认选第一个。
                     exact = self.relic_by_name(name)
-                    rid = exact if exact is not None and self.relic_table[exact]["名字"] == name else None
+                    row = self.relic_table.get(exact) if exact is not None else None
+                    if row is not None and row["名字"] == name and (cn is None or not row.get("系列") or row["系列"] == cn):
+                        rid = exact
+                        if row.get("星"):
+                            self.relic_stars[-1] = int(row["星"])     # 「只选高星」按游戏资料里的星数挑
                 if rid is not None:
                     break
             if rid is None and cn is None and ocr.available():
