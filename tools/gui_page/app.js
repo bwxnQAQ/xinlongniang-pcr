@@ -185,10 +185,15 @@ async function runMaze(resume){
     await api('/api/flag', {name: 'join_anim'});
     menu.flags.join_anim = true;
   }
+  const noLine = o.resume && o.spend && o.settle > 0;   // 接手的那一局不看分数线（2026-12-09 用户定：照旧不估分、直接打，开始时弹窗说清楚）
   if (o.spend && !await askBox('注意：这一次会真实使用门票。\n\n勾了「使用门票」：每成功打完一局（打掉最终首领、结算）用 1 张门票，排队表一共 ' + laps + ' 局，最多用 ' + laps + ' 张。' +
-      (o.settle > 0 ? '\n估分没到 ' + o.settle + ' 的局会撤退重打，不用门票、不算一局。' : '') + '\n确定开始吗？')) return;
+      (o.settle > 0 ? '\n估分没到 ' + o.settle + ' 的局会撤退重打，不用门票、不算一局' + (o.resume ? '（「接着打」接手的那一局除外，见下一个提示）' : '') + '。' : '') + '\n确定开始吗？')) return;
+  if (noLine && !await askBox('注意：接手的那一局不看「到多少分才结算」（' + o.settle + ' 分）。\n\n' +
+      '点了「接着打」：游戏里如果有一局打到一半，工具从那一局接手往下打。接手以前打了几场普通战、几场极难看不到，所以这一局不估分，' +
+      '走到最终首领跟前直接打、结算——分数不到 ' + o.settle + ' 也会结算，用掉 1 张门票。\n' +
+      '之后新开的局照常：估分不到 ' + o.settle + ' 就撤退重打。\n\n确定开始吗？')) return;
   if (o.resume && !await askBox('接着打进行中的一局。\n\n游戏里如果有一局打到一半，工具会从那一局的地图接手往下打；该撤退重开的时候（某一场打了几次都没过、勾了的重开选项不满足）会把那一局撤退掉。' +
-      '\n中途接手的局不估分（接手以前打了几场看不到）' + (o.spend ? '，走到最终首领跟前也不按分数线撤退，直接打。' : '。') +
+      (noLine ? '' : '\n中途接手的局不估分（接手以前打了几场看不到）' + (o.spend ? '，走到最终首领跟前也不按分数线撤退，直接打。' : '。')) +
       (o.spend ? '' : '\n没勾「使用门票」：走到最终首领跟前就停下，不打它。') + '\n确定开始吗？')) return;
   const r = await api('/api/run', {key: 'maze', opts: o, account: who});
   if (!r.ok && r.msg) await tellBox(r.msg);

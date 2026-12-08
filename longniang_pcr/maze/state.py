@@ -66,6 +66,7 @@ class Scratch:
     join_done: bool = False                      # 这一个「角色加入」已经记过了
     choice_tries: int = 0                        # 三选一页面上的字还没显示全，等了几次
     settle_tries: int = 0                        # 三选一的卡片还在往上滑（「选择」按钮不在一条线上），等了几次
+    stuck_pick: tuple[str, str, int] | None = None   # 三选一点了「选择」页面一直没走：(哪种题, 候选, 选的第几个)，同一道题再见到照它再点
     guild_swipes: int = 0                        # 公会选择页：朝一个方向拖了几次
     guild_dir: int = -1
     guild_turns: int = 0

@@ -16,7 +16,7 @@ from longniang_pcr.ops.runner import Halt, Seen
 from longniang_pcr.ops.stop import Stopped
 from longniang_pcr.ui import console
 from longniang_pcr.maze.state import INSIDE
-from longniang_pcr.maze.common import BEAT, halt, names, tap_key, tap_wait
+from longniang_pcr.maze.common import BEAT, halt, names, tap_key, tap_wait, took
 from longniang_pcr.maze.eyes import ListCard, TeamScreen
 from longniang_pcr.maze.loop import Ctx, Page
 from longniang_pcr.maze import exset as EXS
@@ -754,11 +754,21 @@ def _hold_before_start(ctx: Ctx, seen: Seen) -> bool:
 
 # ---------------------------------------------------------------- 特别装备
 def on_equip(ctx: Ctx, seen: Seen) -> None:
-    """「特别装备设定」：点「自动装备」→ 确认 →「装备确定」。自动装备的结果和现在穿的一样时「装备确定」是灰的，只能点「取消」回去。"""
+    """「特别装备设定」：点「自动装备」→ 确认 →「装备确定」。自动装备的结果和现在穿的一样时「装备确定」是灰的，只能点「取消」回去。
+    「自动装备」按不下去（点了没反应：队里全是 NPC 练度这类、没有能装的特别装备，2026-12-08 你说的）：点「取消」回队伍编组，不换特别装备，接着开打。
+    按不下去时按钮是什么样子手上没有截图，所以按「点了页面没走」来认，不看颜色。"""
     ed = ctx.services.get("edit")
     if not ctx.services.get("auto_equipped"):
+        dead = ctx.services.pop("auto_dead", None)
+        if dead is not None and dead[0] is ed:      # 同一次编队里刚点过、没反应（别的编队留下的不算）
+            ctx.log.say("      「自动装备」点了没反应（按不下去：比如队里全是 NPC 练度、没有能装的特别装备）：点「取消」回队伍编组，这一队不换特别装备。")
+            ctx.log.event("equip_auto_dead", tab=ed.boss_tab if ed is not None else None)
+            if took(tap_key(ctx, seen, "equip.cancel", "取消（「自动装备」按不下去）")) and ed is not None:
+                ed.equipped = True
+            return
         ctx.log.shot(seen.img, "ex_before", png=True)   # 自动装备前后各存一张：核对自动装备把哪件装到了谁身上（开发记录「EX 装备自动装备」）
-        tap_key(ctx, seen, "equip.auto", "自动装备")
+        if tap_key(ctx, seen, "equip.auto", "自动装备") == "stuck":
+            ctx.services["auto_dead"] = (ed,)           # 下一眼还是这一页：点「取消」
         return
     ctx.log.shot(seen.img, "ex_after", png=True)
     lit = ctx.eyes.button_lit(seen.img, BOX["equip.ok"])

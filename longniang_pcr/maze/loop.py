@@ -69,8 +69,17 @@ def take_over(ctx: Ctx, seen: Seen, why: str) -> None:
     ctx.services.pop("pass_block", None)
     ctx.log.shot(seen.img, "takeover", png=True)
     ctx.log.say(f"      {why}")
+    no_line_note(ctx)
     ctx.log.event("takeover", stage=s.stage, page=seen.page)
     ctx.keep_going()
+
+
+def no_line_note(ctx: Ctx) -> None:
+    """接手的一局、勾了「使用门票」又定了分数线：说一句这一局不看分数线（照 12-04 你定的不估分、直接打；2026-12-09 你定开始时再弹窗说清楚）。"""
+    o = ctx.opts
+    line = int(getattr(o, "settle", 0) or 0)
+    if getattr(o, "spend", False) and line > 0:
+        ctx.log.say(f"      这一局是接手的：不估分，走到最终首领跟前直接打、结算，你定的 {line:,} 分这一局不管用（之后新开的局照常按它判断）。")
 
 
 class Loop:

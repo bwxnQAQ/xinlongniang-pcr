@@ -19,8 +19,8 @@ from longniang_pcr.maze.state import CONFIRMED, INSIDE, Fight, LapResult
 from longniang_pcr.ops.vision.routes import EDGE_THR
 from longniang_pcr.ops.vision import tiles as TL
 from longniang_pcr.maze import status, team
-from longniang_pcr.maze.common import halt, tap_key, tap_wait
-from longniang_pcr.maze.loop import Ctx, Page
+from longniang_pcr.maze.common import halt, tap_key, tap_wait, took
+from longniang_pcr.maze.loop import Ctx, Page, no_line_note
 
 STILL_WALKING = ("", "map", "dlg_move")     # 上一步还在这几个页面上 = 人物还在往格子上走，内容没弹出来
 ARRIVE_WAITS = 4            # 确认移动后最多等这么多轮，格子的内容还没弹出来就当这一格处理完了
@@ -111,8 +111,8 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     r.log.say(f"      能走的格子有 {len(rc)} 个（{'、'.join(x.row_name + ':' + KIND_NAMES.get(x.label, '？') for x in rc)}）"
               + (f"；按路线走{tile.row_name}边，后面是 {s.route.text()}" if s.route and s.route.path else ""))
     t.pending_ly, t.pending_kind = tile.ly, tile.label
-    if tap_wait(ctx, seen, tile.tap_box, f"第 {len(s.moves) + 1} 格：{tile.row_name}边那格（{KIND_NAMES.get(tile.label, '？')}）", think=True) == "changed":
-        # 没点成（点之前画面已经变了）：这一格不算「点了」，回到地图时也就不会当成「没弹确认就进去了」记一步
+    if not took(tap_wait(ctx, seen, tile.tap_box, f"第 {len(s.moves) + 1} 格：{tile.row_name}边那格（{KIND_NAMES.get(tile.label, '？')}）", think=True)):
+        # 没点成（点之前画面已经变了，或者点了一直没弹确认）：这一格不算「点了」，回到地图时也就不会当成「没弹确认就进去了」记一步
         # （2026-12-07 排查包 185347：印记格拿完印记，地图先露一下、人物脚下那格还亮着，点它之前弹出了「角色加入」；
         #  以前这里还记着「点了这一格」，关掉「角色加入」回到地图就多记了一步，往后差一列，当成「走不到尽头」撤退了）
         t.pending_ly, t.pending_kind = None, None
@@ -182,6 +182,7 @@ def _found_running_lap(ctx: Ctx, seen: Seen) -> None:
     if ctx.opts.resume:
         s.history_unseen = True                  # 中途接手：前面打了几场看不到，到最终首领跟前不估分
         ctx.log.say("      有一局正在进行中，这一次勾了「接着打进行中的一局」，从这里接手：前面走过的格子我没看到，区域按地图上的数字来，名单进了队伍编组再认。")
+        no_line_note(ctx)
     else:
         ctx.log.say("      走回来以后点「出发」直接回到了原来那一局的地图（被打断时开局三人还没选完，选了谁我没看到）：照接手的一局处理，名单进了队伍编组再认。")
     ctx.log.event("takeover", stage=s.stage)
