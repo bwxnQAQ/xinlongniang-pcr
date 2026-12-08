@@ -90,7 +90,12 @@ class GuildBook:
             pass
 
     def scored(self, guild: str) -> list[int]:
+        """算过分的局（走到最终首领跟前算的“打掉它能得多少分”：结算了的、停在跟前的、没到分撤退的都算）——「刷分」挑公会用这个。"""
         return [int(r["score"]) for r in self.runs.get(guild, []) if r.get("score") and r.get("result") in ("final", "cleared")]
+
+    def settled(self, guild: str) -> list[dict[str, Any]]:
+        """结算了的局（打掉最终首领、结算了，记了分的）——「统计」那一栏只算这些，撤退的、停在最终首领跟前的不算（2026-12-09 你定的）。"""
+        return [r for r in self.runs.get(guild, []) if r.get("result") == "cleared" and r.get("score")]
 
     def avg(self, guild: str) -> tuple[float, int]:
         s = self.scored(guild)
@@ -111,11 +116,13 @@ class GuildBook:
         return best, f"「{best}」平均估分 {best_avg:,.0f}（{best_n} 局），比默认的「{default}」{d_avg:,.0f} 高"
 
     def table(self) -> list[dict[str, Any]]:
-        """每个打过的公会一行：局数、平均估分、最高估分、平均用时。按平均估分从高到低。"""
+        """「统计」那一栏，每个打过的公会一行：结算了的局数、平均分、最高分、一局平均用时——撤退的、停在最终首领跟前的不算（2026-12-09 你定的）。
+        分数是走到最终首领跟前算的“打掉它以后的最终分数”。按平均分从高到低。"""
         out = []
         for g, rs in self.runs.items():
-            s = self.scored(g)
-            mins = [float(r["minutes"]) for r in rs if r.get("minutes") and r.get("result") in ("final", "cleared")]
+            done = self.settled(g)
+            s = [int(r["score"]) for r in done]
+            mins = [float(r["minutes"]) for r in done if r.get("minutes")]
             out.append({"guild": g, "runs": len(rs), "scored": len(s), "avg": round(sum(s) / len(s)) if s else None, "best": max(s) if s else None,
                         "minutes": round(sum(mins) / len(mins), 1) if mins else None})
         return sorted(out, key=lambda r: -(r["avg"] or 0))
@@ -124,5 +131,5 @@ class GuildBook:
         rows = [r for r in self.table() if r["scored"]]
         if not rows:
             return []
-        return ["  各公会的成绩（走到最终首领跟前时算的“打掉它能得多少分”）：" + "；".join(
+        return ["  各公会结算了的局（撤退的、停在最终首领跟前的不算）：" + "；".join(
             f"{r['guild']} 平均 {r['avg']:,}、最高 {r['best']:,}（{r['scored']} 局" + (f"，一局约 {r['minutes']:.0f} 分钟" if r["minutes"] else "") + "）" for r in rows) + "。"]
