@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import numpy as np
 
@@ -233,31 +234,97 @@ def on_join_splash(ctx: Ctx, seen: Seen) -> None:
     ctx.r.pause(BEAT)
 
 
+JOIN_SWIPE = ((640.0, 470.0), (640.0, 310.0))   # 「角色加入」列表往上拖 160 像素：不到两行，拖之前最下面那一行拖完还露着（拿它量挪了多少）
+JOIN_SWIPES = 6                                  # 一个对话框最多往上拖这么多次
+JOIN_SETTLE = 0.6                                # 拖完歇一下再看：拖过头的列表会弹回来
+
+
 def on_join(ctx: Ctx, seen: Seen) -> None:
-    """「角色加入」：每一行是谁，当场记进名单；然后点对话框外面关掉。"""
+    """「角色加入」：每一行是谁，当场记进名单；然后点对话框外面关掉。
+    一次来 4 个人以上时列表一屏只露出 3 行、右边有滚动条（2026-12-09 真机：来了 4 个，第 4 个只露出头像顶上一条，只记了 3 个）：
+    读完露出来的，把列表往上拖，量出挪了多少、照挪过的位置接着读，滑块到底了再一起记。量不出挪了多少就照读到的记，
+    少记的人回到地图上角色数对不上，下一次编队照原来全看名单。"""
     s, t = ctx.state, ctx.state.tmp
+    step = getattr(ctx.r, "step_no", 0)
+    prev = ctx.services.pop("join_prev", None)
+    if prev is not None and prev[0] != step:     # 拖完以后中间又点过别的：拖完那个对话框就不见了，眼前是新的一个
+        if t.join_found and not t.join_done:
+            _join_record(ctx, seen, "拖完对话框就不见了")
+        _join_reset(t)
+        prev = None
     if not t.join_done:
-        rows = ctx.eyes.joined(seen.img)
-        if (not rows or any(row.unit is None for row in rows)) and t.join_tries < 2:   # 对话框还在弹出来，字没显示全
-            t.join_tries += 1
-            ctx.r.pause(0.4)
-            ctx.keep_going()
-            return
-        for row in rows:
-            s.join(row.unit)
+        end, bottom = "", False
+        if prev is not None:                     # 刚往上拖过：量列表挪了多少（只量这一次，再看一眼时不再加）
+            moved = ctx.eyes.join_shift(prev[1], seen.img, t.join_ref)
+            ctx.log.event("join_scroll", moved=moved, offset=t.join_offset, swipes=t.join_swipes)
+            if moved is None:
+                end = "量不出列表往上挪了多少，没再往下读"
+            elif moved < 6:
+                bottom = True                    # 拖不动了：到底了，这一屏上的都读过
+            else:
+                t.join_offset += moved
+        if not end and not bottom:
+            rows = ctx.eyes.joined(seen.img, t.join_offset)
+            if (not rows or any(row.unit is None for row in rows)) and t.join_tries < 2:   # 对话框还在弹出来，字没显示全
+                t.join_tries += 1
+                ctx.r.pause(0.4)
+                ctx.keep_going()
+                return
+            for i, row in enumerate(rows):
+                key = row.row if row.row >= 0 else i
+                old = t.join_found.get(key)
+                if old is None or (old.unit is None and row.unit is not None):
+                    t.join_found[key] = row
+            if ctx.eyes.join_more(seen.img):
+                if rows and t.join_swipes < JOIN_SWIPES:
+                    t.join_swipes += 1
+                    t.join_tries, t.join_ref = 0, max(row.cy for row in rows)
+                    label = f"「角色加入」的列表往上拖（下面还有人没露出来，已经读到 {len(t.join_found)} 个）"
+                    if ctx.r.swipe(seen, JOIN_SWIPE[0], JOIN_SWIPE[1], label, duration=0.5, hold_end=0.3) == "changed":
+                        _join_record(ctx, seen, "没等往上拖对话框就关了")
+                        _join_reset(t)
+                        return
+                    ctx.services["join_prev"] = (getattr(ctx.r, "step_no", 0), seen.img)
+                    ctx.r.pause(JOIN_SETTLE)
+                    ctx.keep_going()
+                    return
+                end = f"往上拖了 {t.join_swipes} 次，列表还没到底" if rows else "这一屏一行都没读到"
+        _join_record(ctx, seen, end)
         t.join_done = True
-        got = [row.unit for row in rows if row.unit is not None]
-        if got:
-            ctx.log.say(f"      加入的角色：{names(ctx, got)}。")
-        if len(got) < len(rows):
-            guess = [row.guess for row in rows if row.unit is None and row.guess]
-            ctx.log.shot(seen.img, "join_unknown", png=True)
-            ctx.log.say(f"      「角色加入」里有 {len(rows) - len(got)} 行没认出来" + (f"（读到的是 {'、'.join(guess)}）" if guess else "") + "，这几个人不会上场。")
-        ctx.log.event("joined", units=[row.unit for row in rows], guesses=[row.guess for row in rows])
-        if ctx.judge is not None:
-            ctx.judge.precompute(s, single=ctx.opts.boss3)
     if tap_key(ctx, seen, "dialog.outside", f"点对话框外面关掉「{seen.res.name}」") != "changed":
-        t.join_done, t.join_tries = False, 0
+        _join_reset(t)
+
+
+def _join_record(ctx: Ctx, seen: Seen, end: str) -> None:
+    """这一个「角色加入」读到的人记进名单（同一个人只记一次）。"""
+    s, t = ctx.state, ctx.state.tmp
+    rows, seen_units = [], set()
+    for k in sorted(t.join_found):
+        row = t.join_found[k]
+        if row.unit is not None and row.unit in seen_units:      # 拖过以后行的位置量歪了，同一个人读到两遍
+            continue
+        seen_units.add(row.unit)
+        rows.append(row)
+    for row in rows:
+        s.join(row.unit)
+    got = [row.unit for row in rows if row.unit is not None]
+    more = f"（列表往上拖了 {t.join_swipes} 次才看全）" if t.join_swipes and not end else ""
+    if got:
+        ctx.log.say(f"      加入的角色：{names(ctx, got)}。{more}")
+    if end and t.join_swipes:
+        ctx.log.say(f"      「角色加入」的列表{end}；可能还有人没记上，回到地图对一下角色数。")
+    if len(got) < len(rows):
+        guess = [row.guess for row in rows if row.unit is None and row.guess]
+        ctx.log.shot(seen.img, "join_unknown", png=True)
+        ctx.log.say(f"      「角色加入」里有 {len(rows) - len(got)} 行没认出来" + (f"（读到的是 {'、'.join(guess)}）" if guess else "") + "，这几个人不会上场。")
+    ctx.log.event("joined", units=[row.unit for row in rows], guesses=[row.guess for row in rows], swipes=t.join_swipes, end=end)
+    if ctx.judge is not None:
+        ctx.judge.precompute(s, single=ctx.opts.boss3)
+
+
+def _join_reset(t: Any) -> None:
+    t.join_done, t.join_tries = False, 0
+    t.join_found, t.join_offset, t.join_ref, t.join_swipes = {}, 0.0, 0.0, 0
 
 
 def on_items(ctx: Ctx, seen: Seen) -> None:

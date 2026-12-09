@@ -84,6 +84,8 @@ class Joined:
     unit: int | None
     guess: str = ""                          # 没认出来时读到的字
     learned: bool = False
+    row: int = -1                            # 列表从上往下第几行（往上拖过也照最上面数）
+    cy: float = 0.0                          # 这一眼上这一行小头像的中心 y（1280×720）
 
 
 @dataclass
@@ -113,6 +115,7 @@ class TeamScreen:
     boss_tab: int = 0                        # 首领战现在在编第几队（0 = 不是首领战）
     tab: str | None = None                   # 名单现在是哪个页签
     members: list[NBox | None] = field(default_factory=list)   # 成员栏五个位置：有人的是点它下场的位置
+    member_units: list[int | None] = field(default_factory=list)   # 成员栏五个位置各是谁（按头像认；空位、认不出都是 None）
     cards: list[ListCard] = field(default_factory=list)
     row_full: bool = False                   # 看得见的最下面一行是满的（后面可能还有）
     one_screen: bool = False                 # 「全部」页签一屏就放得下
@@ -211,21 +214,33 @@ class Eyes:
             out.append(Seat(c.index, unit, box, c.role, c.attr))
         return out
 
-    def joined(self, img: np.ndarray) -> list[Joined]:
-        """「角色加入」对话框上的每一行是谁：先读名字，读不出来再认头像；名字读出来了就把小头像记进头像库。"""
+    def joined(self, img: np.ndarray, offset: float = 0.0) -> list[Joined]:
+        """「角色加入」对话框上的每一行是谁：先读名字，读不出来再认头像；名字读出来了就把小头像记进头像库。
+        offset：列表往上拖过多少像素（人多、一屏放不下时）。拖过的画面上行的位置是量出来的，小头像不记进头像库（差几个像素记歪了以后会认错人）。"""
         out = []
-        for row in CD.join_rows(img):
+        rows = CD.join_rows(img) if not offset else CD.join_rows_at(img, offset)
+        for row in rows:
             got = self.names.read(img, row["name_box"], ink="dark") if ocr.available() else {"unit": None, "guess": ""}
             unit, learned = got["unit"], False
             if unit is not None:
-                known = unit in self.faces.known()
-                self.faces.learn(unit, row["fp"])
-                learned = not known
+                if not offset:
+                    known = unit in self.faces.known()
+                    self.faces.learn(unit, row["fp"])
+                    learned = not known
             else:
                 unit, _s = self.faces.identify(row["fp"])
-            out.append(Joined(unit, got.get("guess", ""), learned))
+            out.append(Joined(unit, got.get("guess", ""), learned, row["row"], float(row["cy"])))
         self.faces.save()
         return out
+
+    def join_more(self, img: np.ndarray) -> bool:
+        """「角色加入」列表下面还有没露出来的人：右边有滚动条、滑块还没到底（一屏放得下的没有滚动条）。"""
+        bar = CD.join_bar(img)
+        return bar is not None and bar[1] < CD.JOIN_BAR_END
+
+    def join_shift(self, prev: np.ndarray, img: np.ndarray, cy: float) -> float | None:
+        """「角色加入」列表从 prev 到 img 往上挪了多少像素；量不准是 None。"""
+        return CD.join_shift(prev, img, cy)
 
     def dialog_text(self, img: np.ndarray) -> str:
         """大对话框正文里的字（「迷宫遗物效果」送了什么）。读不了返回空串。"""
@@ -317,7 +332,10 @@ class Eyes:
         out.boss_tab = TM.boss_tab(img)
         boss = out.boss_tab > 0
         out.tab = CD.active_tab(img, boss)
-        out.members = [m.tap_box if m is not None else None for m in CD.member_cards(self.book, img)]
+        mcards = CD.member_cards(self.book, img)
+        out.members = [m.tap_box if m is not None else None for m in mcards]
+        # 成员栏每个人按头像认出是谁（2026-12-09：你电脑上那一局 64 张编队截图，成员栏认出的人和名单上打勾的卡全部对得上）
+        out.member_units = [self.faces.identify(m.fp, m.role, m.attr)[0] if m is not None else None for m in mcards]
         cards = CD.list_cards(self.book, img, boss)
         taken: set[int] = set()
         for c in cards:
@@ -333,6 +351,11 @@ class Eyes:
 
     def tab_box(self, name: str, boss: bool) -> NBox:
         return CD.tab_box(name, boss)
+
+    def attr_of(self, unit: int) -> str | None:
+        """这个角色是什么属性（火 / 水 / 风 / 光 / 暗，就是「队伍编组」名单上的属性页签）：头像库里记着的。不知道返回 None。"""
+        a = (self.faces.faces.get(int(unit)) or {}).get("attr")
+        return a if a in ("fire", "water", "wind", "light", "dark") else None
 
     def sort_dialog(self, img: np.ndarray) -> dict[str, bool]:
         """「分类」对话框：level_there = 「等级」这个选项在老地方；level_on = 已经选中了。"""

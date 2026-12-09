@@ -43,6 +43,11 @@ RECRUIT_NAME = (112, 440, 318, 72)       # 第 0 张下面那两行名字的范�
 JOIN_ROW = (383, 263, 94, 0.48)          # 「角色加入」：第 0 行小头像的中心 x、y，行距，放大倍数
 JOIN_NAME = (418, 244, 500, 38)          # 第 0 行名字的范围（每行再加 94×行号）
 JOIN_ROWS = 3
+# 一次来 4 个人以上时列表一屏只露出 3 行，要往上拖才看得见后面的（2026-12-09 真机：来了 4 个，第 4 个只露出头像顶上 518～523 的一条）
+JOIN_VIEW = (226, 522)                   # 列表露出来的上下沿：一行整个（头像上下各 30）在这里面才读
+JOIN_BAR_X = (925, 950)                  # 列表右边的蓝色滚动条：人多到一屏放不下才有（三个人以内的 26 张真机截图都没有）
+JOIN_BAR_END = 505                       # 滑块下沿到了这里 = 拖到底了（4 个人没拖时滑块在 232～461）
+JOIN_MATCH_X = (345, 900)                # 量列表挪了多少时拿来比的那一条（头像加名字）
 MARK_ATTR = (308, 356, 370, 1.55)
 RELIC_BADGE = (192, 329, 370)
 RELIC_STARS = (192, 222, 108, 32)        # 星星那一条：x、y、宽、高（每个选项再加 370×i）
@@ -387,8 +392,61 @@ def join_rows(img: np.ndarray) -> list[dict]:
         cy = cy0 + dy * r
         if float(gray[cy - 24:cy + 24, cx - 24:cx + 24].std()) < 14.0:        # 这一行没有头像
             continue
-        out.append({"row": r, "fp": fingerprint(norm, cx, cy, sc), "name_box": (nx, ny + dy * r, nw, nh)})
+        out.append({"row": r, "cy": cy, "fp": fingerprint(norm, cx, cy, sc), "name_box": (nx, ny + dy * r, nw, nh)})
     return out
+
+
+def join_bar(img: np.ndarray) -> tuple[int, int] | None:
+    """「角色加入」列表右边滚动条的滑块：(上沿, 下沿)。没有滚动条（一屏放得下）返回 None。"""
+    norm = to_norm(img)
+    col = cv2.cvtColor(norm[180:560, JOIN_BAR_X[0]:JOIN_BAR_X[1]], cv2.COLOR_BGR2HSV)
+    blue = ((col[..., 0] > 95) & (col[..., 0] < 125) & (col[..., 1] > 120) & (col[..., 2] > 120)).sum(axis=1) >= 3
+    ys = np.flatnonzero(blue)
+    if len(ys) < 30:
+        return None
+    return 180 + int(ys[0]), 180 + int(ys[-1])
+
+
+def join_rows_at(img: np.ndarray, offset: float) -> list[dict]:
+    """列表往上拖过 offset 像素以后，整行露出来的每一行。row 是从列表最上面数的第几行（没拖时的第 0 行还是 0）。"""
+    norm = to_norm(img)
+    gray = cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY)
+    cx, cy0, dy, sc = JOIN_ROW
+    nx, ny, nw, nh = JOIN_NAME
+    top, bottom = JOIN_VIEW
+    out = []
+    for r in range(max(0, int((offset + top - 30 - cy0) // dy)), 60):
+        cy = int(round(cy0 + dy * r - offset))
+        if cy - 30 > bottom:
+            break
+        if cy - 30 < top or cy + 30 > bottom:
+            continue
+        if float(gray[cy - 24:cy + 24, cx - 24:cx + 24].std()) < 14.0:         # 这一行没有头像（列表到底了）
+            continue
+        out.append({"row": r, "cy": cy, "fp": fingerprint(norm, cx, cy, sc), "name_box": (nx, int(round(ny + dy * r - offset)), nw, nh)})
+    return out
+
+
+def join_shift(prev: np.ndarray, img: np.ndarray, cy: float) -> float | None:
+    """「角色加入」列表往上挪了多少像素：拿拖之前头像中心在 cy 的那一整行（头像加名字）到拖完的画面上找。
+    找不准（没找到、或者有两处一样像）返回 None。"""
+    top, bottom = JOIN_VIEW
+    y0 = int(round(cy)) - 34
+    if y0 < top or y0 + 68 > bottom:
+        return None
+    x0, x1 = JOIN_MATCH_X
+    a = cv2.cvtColor(to_norm(prev), cv2.COLOR_BGR2GRAY)
+    b = cv2.cvtColor(to_norm(img), cv2.COLOR_BGR2GRAY)
+    tmpl = a[y0:y0 + 68, x0:x1]
+    if float(tmpl.std()) < 8.0:
+        return None
+    res = cv2.matchTemplate(b[top:bottom, x0:x1], tmpl, cv2.TM_CCOEFF_NORMED)[:, 0]
+    best = int(np.argmax(res))
+    hi = float(res[best])
+    others = np.concatenate([res[:max(0, best - 20)], res[best + 21:]])
+    if hi < 0.8 or (others.size and float(others.max()) > hi - 0.1):
+        return None
+    return float(y0 - (top + best))
 
 
 def mark_attrs(book: PageBook, img: np.ndarray) -> list[str | None]:

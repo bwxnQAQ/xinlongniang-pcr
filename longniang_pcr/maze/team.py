@@ -70,6 +70,15 @@ class Edit:
     added: int = 0
     keep: str = ""                               # 「普通战斗不换队」：""没看过 / no 照常换队 / scan 看完名单认出是谁再定 / kept 不换
     keep_looks: int = 0
+    # ---- 省掉不必要的看名单（2026-12-09 用户要的：不改编队逻辑，能省的编队操作都省）----
+    visit: list[str] | None = None               # 这一次真要点开看的页签（None = tabs 全看）；别的页签沿用记下的位置
+    reuse: str = ""                              # "" 全看 / layout 沿用上一次编队记下的页签 / boss 首领战沿用队伍 1 看的名单
+    layout: dict | None = None                   # 沿用的那一份（state.team_layout）
+    fresh: set[int] = field(default_factory=set)         # 上一次编队以后新加入的人（只该出现在重看的页签里）
+    syn: int = 0                                 # 沿用的卡还没在这一次看见：先给负数的编号，看见了换成真的（见 _reconcile）
+    pending_bar: bool = False                    # 刚点的那一下是点在下面「当前的成员」里（下场）
+    doubt: str = ""                              # 上一眼沿用的名单对不上的原因：连着两眼都对不上才退回全看（见 _apply）
+    held_units: set[int] = field(default_factory=set)    # 首领战队伍 1 沿用名单时：按记下的算，编在别的队伍里的人（卡上写着「队伍N」）
 
 
 def _edit(ctx: Ctx, boss_tab: int) -> tuple[Edit, bool]:
@@ -91,6 +100,7 @@ def reset(ctx: Ctx) -> None:
     ctx.services.pop("wipe", None)
     ctx.services.pop("wiped", None)
     ctx.services.pop("unit_info", None)
+    ctx.services.pop("boss_pool", None)
 
 
 # ---------------------------------------------------------------- 队伍编组
@@ -180,6 +190,7 @@ def _wipe(ctx: Ctx, seen: Seen, ts: TeamScreen, w: dict) -> None:
             w["clears"] += 1
             if w["clears"] > 3 * MAX_CLEARS:
                 halt(ctx, seen, "team_clear_stuck", "成员栏里的人点了好几次都没下去，停下")
+            _note_cleared(ctx, ts, there[-1])
             ctx.r.tap(seen, ts.members[there[-1]], f"成员栏第 {there[-1] + 1} 个先下场（队伍 {ts.boss_tab} 先清空：前面的队伍要用这里的人）", card=True)
             ctx.r.pause(BEAT)
             return
@@ -209,6 +220,7 @@ def _clear_members(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit, fill: bool) -
         ed.clears += 1
         if ed.clears > MAX_CLEARS:
             halt(ctx, seen, "team_clear_stuck", "成员栏里的人点了好几次都没下去，停下")
+        _note_cleared(ctx, ts, there[-1])
         ctx.r.tap(seen, ts.members[there[-1]], f"成员栏第 {there[-1] + 1} 个先下场（{'这一队重新编' if fill else '这一队留空'}）", card=True)
         ed.changed = True
         ctx.r.pause(BEAT)
@@ -242,16 +254,30 @@ def _scroll(ctx: Ctx, seen: Seen, ed: Edit, down: bool, dist: float | None = Non
 
 
 def _scan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
-    """把名单看全：一屏放得下就只看「全部」，放不下就把五个属性页签各翻到底。看完返回 True。"""
+    """把名单看全：一屏放得下就只看「全部」，放不下就把五个属性页签各翻到底。看完返回 True。
+    2026-12-09（用户要的：不改编队逻辑，能省的编队操作都省）：名单的样子能沿用的就不再全看——
+    - 普通战、极难：上一次编队按页签看全过，之后只是来了新人（你没动过模拟器、新来的人都认得出属性、成员栏的人都认得出）：
+      只重看新来的人所在的页签，别的页签照记下的位置；队里现在是谁看下面的成员栏。重看的页签对不上（原来的人少了、先后变了、多出没想到的人）就照原来全看。
+      （你电脑上那一局的截图：没人加入的页签，前后两次编队卡的先后一张不差。）
+    - 首领战：队伍 2、3，和清空后面的队伍以后回来的那一队，用队伍 1 刚看过的名单（谁编在别的队里按工具自己点的算），不再看。"""
     if ed.tabs is None:
+        if ed.boss_tab and _boss_reuse(ctx, ed):
+            ed.phase = "plan"
+            return True
         if ts.tab is None:
             _tap_tab(ctx, seen, ed, "all")
             return False
         ed.tabs = ["all"] if ts.one_screen else list(ATTR_TABS)
-    if ed.ti >= len(ed.tabs):
-        ed.phase = "plan"
-        return True
-    want = ed.tabs[ed.ti]
+        if ed.tabs != ["all"]:
+            dirty = _layout_dirty(ctx, ed, ts)
+            if dirty is not None:
+                ed.visit, ed.reuse = dirty, "layout"
+                if dirty and ts.tab != dirty[0] and ts.tab in dirty:      # 已经停在要重看的页签上：先看它，少点一下
+                    ed.visit = [ts.tab] + [t for t in dirty if t != ts.tab]
+    visit = ed.visit if ed.visit is not None else ed.tabs
+    if ed.ti >= len(visit):
+        return _scan_done(ctx, ts, ed)
+    want = visit[ed.ti]
     if ts.tab != want:
         _tap_tab(ctx, seen, ed, want)
         return False
@@ -271,11 +297,278 @@ def _scan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
             return False
         ed.full_tabs.add(want)
     ed.ti += 1
-    if ed.ti < len(ed.tabs):
-        _tap_tab(ctx, seen, ed, ed.tabs[ed.ti])
+    if ed.ti < len(visit):
+        _tap_tab(ctx, seen, ed, visit[ed.ti])
         return False
+    return _scan_done(ctx, ts, ed)
+
+
+def _scan_done(ctx: Ctx, ts: TeamScreen, ed: Edit) -> bool:
+    """该看的页签都看完了。沿用记下的页签时：拼上没重看的那几个，核对对不对得上；对不上就照原来全看（返回 False，下一眼接着看）。"""
+    if ed.reuse == "layout":
+        why = _compose(ctx, ed, ts)
+        if why:
+            _full_scan(ctx, ed, why)
+            return False
     ed.phase = "plan"
     return True
+
+
+# ---------------------------------------------------------------- 沿用记下的名单（不再五个页签全看）
+def _member_units(ts: TeamScreen) -> list[int] | None:
+    """成员栏里现在是谁（按头像认）：有人的位置都认出来了、没有重复，返回这几个人；认不全返回 None。"""
+    mu = list(getattr(ts, "member_units", None) or [])
+    if len(mu) != len(ts.members):
+        return None
+    units = [u for m, u in zip(ts.members, mu) if m is not None]
+    if any(u is None for u in units) or len(set(units)) != len(units):
+        return None
+    return [int(u) for u in units]
+
+
+def _bar_slot(ts: TeamScreen, unit: int | None) -> int | None:
+    """这个人在成员栏第几个位置（认得出、只有一个）；不在、认不出返回 None。"""
+    if unit is None:
+        return None
+    mu = list(getattr(ts, "member_units", None) or [])
+    hits = [i for i, (m, u) in enumerate(zip(ts.members, mu)) if m is not None and u == unit]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _layout_dirty(ctx: Ctx, ed: Edit, ts: TeamScreen) -> list[str] | None:
+    """上一次编队记下的页签能不能接着用：能用返回要重看的页签（新来的人所在的，可能一个都没有）；不能用返回 None（照原来全看）。"""
+    s = ctx.state
+    lay = s.team_layout
+    if not lay or ed.keep == "scan":
+        return None
+    held: set[int] = set()
+    if ed.boss_tab:
+        # 首领战队伍 1（2026-12-09）：首领战的名单和普通战的一样（12-08 你电脑上那一局 #6→#7：普通战和首领战每个页签卡的先后一张不差），
+        # 只是一屏一行、别的队伍里的人卡上写着「队伍N」。别的队伍里是谁按这一局首领战开打时记下的算（state.boss_left）；
+        # 说不准（接手的局、输了重打、上一次没编完）就照原来全看。
+        left = s.boss_left
+        if ed.boss_tab != 1 or left is None or s.took_over or s.fight is None or s.fight.attempt:
+            return None
+        held = {int(u) for k, us in left.items() if int(k) != 1 for u in us}
+    if lay.get("hands") != _hands(ctx) or lay.get("unknown") != s.unknown_joins:
+        return None                              # 你动过模拟器，或者有认不出的人加入：名单可能变了，全看
+    if s.hud.chars is not None and s.hud.chars != len(s.roster) + s.unknown_joins:
+        return None                              # 地图上的角色数和记下的名单对不上（有人加入没记上）：全看
+    old, now = set(lay.get("units") or []), set(s.roster)
+    if not old <= now:
+        return None
+    tabs: set[str] = set()
+    for u in now - old:
+        a = ctx.eyes.attr_of(u) if hasattr(ctx.eyes, "attr_of") else None
+        if a not in ATTR_TABS:
+            return None                          # 新来的人不知道是什么属性：不知道该重看哪个页签
+        tabs.add(a)
+    units = _member_units(ts)
+    if units is None or not set(units) <= now:
+        return None                              # 成员栏认不全（或者有名单上没有的人）：看对勾才知道队里是谁，全看
+    if not held <= now:
+        return None
+    ed.layout, ed.fresh, ed.held_units = lay, now - old, held
+    return [t for t in ATTR_TABS if t in tabs]
+
+
+def _compose(ctx: Ctx, ed: Edit, ts: TeamScreen) -> str:
+    """重看的页签核对一遍，再把没重看的页签照记下的位置补进名单。对得上返回空串；对不上返回原因（照原来全看）。"""
+    lay, fresh = ed.layout or {}, ed.fresh
+    tabs = lay.get("tabs") or {}
+    for tab in ed.visit or []:
+        old = [u for u, _lent in tabs.get(tab, [])]
+        new = [u for _t, _k, _c, u in sorted((e for e in ed.pool if e[0] == tab), key=lambda e: e[1])]
+        came = {u for u in fresh if ctx.eyes.attr_of(u) == tab}
+        if [u for u in new if u not in came] != old:
+            return f"「{TAB_CN[tab]}」页签里原来的人和上一次编队时对不上（少了人、先后变了，或者多出没想到的人）"
+        if {u for u in new if u in came} != came:
+            return f"新加入的人在「{TAB_CN[tab]}」页签里没找全"
+    seen_tabs = set(ed.visit or [])
+    for tab in ATTR_TABS:
+        if tab in seen_tabs:
+            continue
+        for k, (u, lent) in enumerate(tabs.get(tab, [])):
+            ed.syn -= 1
+            ed.pool.append((tab, k, ed.syn, u))
+            if lent:
+                ed.lent.add(ed.syn)
+    ed.full_tabs |= set(lay.get("full_tabs") or []) - seen_tabs
+    units = _member_units(ts)
+    by_unit = {u: c for _t, _k, c, u in ed.pool if u is not None}
+    if units is None or any(u not in by_unit for u in units):
+        return "下面「当前的成员」里的人认不全"
+    picked = {by_unit[u] for u in units}
+    if ed.selected - picked:                     # 重看的页签上打了勾的卡，成员栏里却没有：说不清队里是谁
+        return "名单上打了勾的人和下面「当前的成员」对不上"
+    ed.selected = picked
+    if ed.boss_tab:                              # 首领战：重看的页签里谁写着「队伍N」要和记下的一样；没重看的照记下的算
+        for _t, _k, c, u in ed.pool:
+            if c >= 0:
+                if u is None and c in ed.busy:
+                    return "重看的页签里有认不出的人编在别的队伍里"
+                if u is not None and c not in ed.selected and (c in ed.busy) != (u in ed.held_units):
+                    return "有人编没编在别的队伍里，和记下的不一样"
+            elif u is not None and u in ed.held_units:
+                ed.busy.add(c)
+    skipped = [TAB_CN[t] for t in ATTR_TABS if t not in seen_tabs]
+    ctx.log.say(f"      名单沿用上一次编队记下的页签：" + (f"只重看了「{'」「'.join(TAB_CN[t] for t in ed.visit)}」（新来的人在这里），" if ed.visit else "没有新来的人，")
+                + f"「{'」「'.join(skipped)}」不再点开看；队里现在是谁看下面「当前的成员」。")
+    ctx.log.event("team_layout", result="reuse", visit=list(ed.visit or []), skipped=len(skipped), fresh=sorted(fresh))
+    return ""
+
+
+def _full_scan(ctx: Ctx, ed: Edit, why: str) -> None:
+    """沿用记下的名单出了岔子：照原来的办法，五个页签全看一遍（已经问过判断模块的不再问，按看到的接着编）。"""
+    ctx.log.say(f"      {why}：这一次照原来的办法，五个页签全看一遍。")
+    ctx.log.event("team_layout", result="full", why=why, was=ed.reuse)
+    if ed.reuse == "layout":
+        ctx.state.team_layout = None
+    if ed.reuse == "boss" and ctx.services.get("boss_pool"):
+        ctx.services["boss_pool"]["cdoubt"] = True           # 后面的队伍也不再沿用
+    ed.tabs, ed.visit, ed.reuse, ed.layout, ed.fresh = None, None, "", None, set()     # 和第一次进来一样：放得下一屏只看「全部」，放不下五个页签全看
+    ed.ti, ed.scroll, ed.seek, ed.seek_at = 0, 0, 0, None
+    ed.pool.clear()
+    ed.selected.clear()
+    ed.busy.clear()
+    ed.lent.clear()
+    ed.full_tabs.clear()
+    ed.queue.clear()
+    ed.pending, ed.pending_bar, ed.doubt = None, False, ""
+    # 首领战：原来每一队都是先把成员栏清空再看名单（这一队已经点上去的人，卡上也写着这一队的「队伍N」，看名单时会当成编在别的队伍里）。
+    # 退回全看也照这个来：先清空，再看（2026-12-09 真机第 1 局最终首领：没清空就看，点上去的阿拉克涅被当成编在后面的队伍里，又去清了队伍 3）。
+    ed.clears = 0
+    ed.phase = "clear" if ed.boss_tab else "scan"
+
+
+def _remember_layout(ctx: Ctx, ed: Edit, unknown: int) -> None:
+    """名单按页签看全了（或者沿用拼全了）：记下每个页签里谁在第几张，下一次编队接着用。"""
+    if ed.tabs != list(ATTR_TABS):
+        return
+    tabs = {t: [(u, c in ed.lent) for _t, _k, c, u in sorted((e for e in ed.pool if e[0] == t), key=lambda e: e[1])] for t in ATTR_TABS}
+    ctx.state.team_layout = {"tabs": tabs, "units": sorted({u for _t, _k, _c, u in ed.pool if u is not None}), "unknown": unknown,
+                             "hands": _hands(ctx), "full_tabs": sorted(ed.full_tabs)}
+
+
+def _boss_reuse(ctx: Ctx, ed: Edit) -> bool:
+    """首领战：这一次编队里队伍 1 刚看过全部名单。之后的队伍（和清空后面的队伍以后回来的那一队）就用那一份：
+    卡的位置不变；谁编在别的队伍里 = 前面几队工具点上去的人 + 队伍 1 看名单时就编在后面队伍里、之后没被清下来的人。
+    清下来的人是按成员栏的头像认的，认不出过就不沿用（照原来看名单）。"""
+    bp = ctx.services.get("boss_pool")
+    f = ctx.state.fight
+    if not bp or bp.get("fight") is not f or bp.get("doubt") or bp.get("cdoubt"):
+        return False
+    before: set[int] = set()
+    for k, units in bp["placed"].items():
+        if k < ed.boss_tab:
+            before |= units
+    busy = before | (bp["busy0"] - bp["cleared"])
+    ed.tabs, ed.reuse = list(bp["tabs"]), "boss"
+    ed.selected.clear()
+    for tab, k, u, lent in bp["pool"]:
+        ed.syn -= 1
+        ed.pool.append((tab, k, ed.syn, u))
+        if lent:
+            ed.lent.add(ed.syn)
+        if u is not None and u in busy:
+            ed.busy.add(ed.syn)
+    ed.full_tabs |= set(bp["full_tabs"])
+    ctx.log.say(f"      队伍 {ed.boss_tab}：名单用这一次编队队伍 1 刚看过的（卡的位置不变），不再点开页签看。")
+    ctx.log.event("team_layout", result="boss_reuse", tab=ed.boss_tab, busy=sorted(busy))
+    return True
+
+
+def _note_cleared(ctx: Ctx, ts: TeamScreen, i: int) -> None:
+    """首领战：成员栏第 i 个人要被点下去了，记下是谁（后面的队伍沿用名单时，按它算谁还编在别的队里）。"""
+    bp = ctx.services.get("boss_pool")
+    if not bp or bp.get("fight") is not ctx.state.fight:
+        return
+    mu = list(getattr(ts, "member_units", None) or [])
+    u = mu[i] if i < len(mu) else None
+    if u is None:
+        bp["cdoubt"] = True
+    else:
+        bp["cleared"].add(int(u))
+
+
+def _remember_boss(ctx: Ctx, ed: Edit) -> None:
+    """首领战队伍 1 看完了名单：记下来给后面的队伍用（见 _boss_reuse）。"""
+    held = [u for _t, _k, c, u in ed.pool if c in ed.busy and c not in ed.selected]
+    ctx.services["boss_pool"] = {"fight": ctx.state.fight, "tabs": list(ed.tabs), "full_tabs": set(ed.full_tabs),
+                                 "pool": [(t, k, u, c in ed.lent) for t, k, c, u in ed.pool],
+                                 "busy0": {int(u) for u in held if u is not None}, "doubt": any(u is None for u in held),
+                                 "placed": {}, "cleared": set(), "cdoubt": False}
+
+
+def _note_placed(ctx: Ctx, ed: Edit) -> None:
+    """首领战这一队编好了：记下点上去的人（后面的队伍里他们的卡是暗的）。"""
+    bp = ctx.services.get("boss_pool")
+    if not bp or bp.get("fight") is not ctx.state.fight or not ed.boss_tab:
+        return
+    by_cid = {c: u for _t, _k, c, u in ed.pool}
+    units = {by_cid.get(c) for c in ed.selected - ed.busy}
+    if None in units:
+        bp["cdoubt"] = bp["pdoubt"] = True
+    bp["placed"][ed.boss_tab] = {int(u) for u in units if u is not None}
+
+
+def _reconcile(ed: Edit, ts: TeamScreen) -> None:
+    """沿用来的卡（负数编号）这一眼看见了：换成这一次真的编号（同一个角色在名单上只有一张，按认出的人对）。"""
+    if not ed.syn:
+        return
+    syn = {u: c for _t, _k, c, u in ed.pool if c < 0 and u is not None}
+    if not syn:
+        return
+    used = {c for _t, _k, c, _u in ed.pool if c >= 0}
+    for card in ts.cards:
+        old = syn.get(card.unit) if card.unit is not None else None
+        if old is None or card.cid < 0 or card.cid in used:
+            continue
+        new = card.cid
+        used.add(new)
+        del syn[card.unit]
+        ed.pool = [(t, k, new if c == old else c, u) for t, k, c, u in ed.pool]
+        ed.queue = [(a, new if c == old else c) for a, c in ed.queue]
+        for group in (ed.selected, ed.busy, ed.lent):
+            if old in group:
+                group.discard(old)
+                group.add(new)
+        if ed.pending is not None and ed.pending[1] == old:
+            ed.pending = (ed.pending[0], new)
+
+
+def _reuse_doubt(ed: Edit, ts: TeamScreen) -> str:
+    """沿用的名单和这一眼看到的对不对得上：对得上返回空串，对不上返回原因。
+    - 看得见的卡里有名单上没有的人：有人加入了没记上。
+    - 属性页签里看得见的几张，先后和记下的不一样：名单的样子变了（比如排序变了）。
+    - 首领战：一张卡编在别的队伍里（暗的），和我们算的不一样。
+      这一队点上去的卡也写着这一队的「队伍N」（打着勾）：打勾的卡不按「编在别的队伍里」算（2026-12-09 真机：
+      队伍 2 点上阿拉克涅以后，她的卡打勾、写着「队伍2」，被当成编在别的队伍里，退回了全看）。刚点过还在等对勾的那张也不比。"""
+    if not ed.reuse:
+        return ""
+    waiting = ed.pending[1] if ed.pending is not None else None
+    by_cid = {c: (t, k) for t, k, c, _u in ed.pool}
+    units = {u for _t, _k, _c, u in ed.pool if u is not None}
+    order = []
+    for card in ts.cards:
+        if card.unit is not None and card.unit not in units:
+            return "名单上看见了没记上的人"
+        place = by_cid.get(card.cid)
+        if place is None:
+            continue
+        if ts.tab in ATTR_TABS and place[0] in ATTR_TABS:
+            if place[0] != ts.tab:
+                return f"「{TAB_CN.get(ts.tab, ts.tab)}」页签里看见了记在别的页签里的人"
+            order.append(place[1])
+        if ed.boss_tab and card.cid != waiting:
+            if card.selected:
+                if card.cid in ed.busy:          # 算的是编在别的队伍里，画面上却打着这一队的勾
+                    return "有人编没编在别的队伍里，和算的不一样"
+            elif card.cid not in ed.selected and bool(card.busy) != (card.cid in ed.busy):
+                return "有人编没编在别的队伍里，和算的不一样"
+    if order != sorted(order) or len(set(order)) != len(order):
+        return f"「{TAB_CN.get(ts.tab, ts.tab)}」页签里卡的先后和记下的不一样"
+    return ""
 
 
 # ---------------------------------------------------------------- 问判断模块
@@ -291,6 +584,11 @@ def _plan(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> None:
     if ed.boss_tab <= 1:                         # 名单以这里看到的为准（首领战第 2、3 队的名单和第 1 队是同一份）
         s.roster, s.unknown_joins = sorted(units), unknown
         s.borrowed = sorted(set(lent) - set(own))
+        _remember_layout(ctx, ed, unknown)
+        if ed.boss_tab == 1 and ed.reuse != "boss":
+            _remember_boss(ctx, ed)
+        if ed.boss_tab:
+            s.boss_left = None                   # 三队要动了：记下的不算数，开打时再记（见 _start_battle）
     if not f.teams and ed.keep == "scan":         # 「普通战斗不换队」：队里是谁先前说不准，看完名单认出来了就不换
         kept = _kept_units(ed, ts)
         if kept:
@@ -563,6 +861,8 @@ def _seek(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit, cid: int) -> bool:
 def _check_pending(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
     """刚点的那一下成了没有。成了返回 True；还在等返回 False。
     - 认得出那张卡：看它的对勾。几眼不变补点一次，补点完还不变才停。
+    - 点的是下面「当前的成员」里的人（下场）：那个人从成员栏里没了、人数少了一个才算成（2026-12-09 你说的：点成员栏里的人就能下场）。
+    - 卡这一眼看不见、成员栏的人都认得出：按成员栏里有没有这个人、人数对不对来算（上场是多了他，下场是没了他）。
     - 认不出那张卡、但下面「当前的成员」那一栏多了（下场是少了）一个人：也算成了。成员栏和我们记的人数对着数，不用点之前那一眼。
       认得出那张卡的时候只看对勾：卡上没变、成员栏却变了，说明点到了别的卡，不能算成。
     - 认不出那张卡：刚点完卡上闪一圈光，盖住头像，慢电脑上闪得久。名单点完以后没翻过，卡就还在原处：原地等，不去翻名单
@@ -570,19 +870,49 @@ def _check_pending(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
       停的理由还写成「对勾一直没有变化」）。名单翻过了才按它在第几行翻回去找。"""
     act, cid = ed.pending
     want = act == "add"
-    tab, _k = _place(ed, cid)
-    if ts.tab != tab:
-        _tap_tab(ctx, seen, ed, tab)
-        return False
-    card = _visible(ts, cid)
+    unit = next((u for _t, _k, c, u in ed.pool if c == cid), None)
     members = sum(1 for m in ts.members if m is not None)
-    if card.selected == want if card is not None else members == len(ed.selected - ed.busy) + (1 if want else -1):
-        ed.pending, ed.tries, ed.same, ed.changed = None, 0, 0, True
+    expect = len(ed.selected - ed.busy) + (1 if want else -1)
+    bar = _member_units(ts)
+    card = _visible(ts, cid)
+    if ed.pending_bar:                           # 成员栏这一眼认不全（刚下场的人那里还在动）时，只看人数，和原来看不见卡时一样
+        ok = members == expect and (bar is None or unit not in bar)
+    elif card is not None:
+        ok = card.selected == want
+    elif bar is not None and unit is not None:
+        ok = (unit in bar) == want and members == expect
+    else:
+        tab, _k = _place(ed, cid)
+        if ts.tab != tab:
+            _tap_tab(ctx, seen, ed, tab)
+            return False
+        ok = members == expect
+    if ok:
+        ed.pending, ed.tries, ed.same, ed.changed, ed.pending_bar = None, 0, 0, True, False
         (ed.selected.add if want else ed.selected.discard)(cid)
         return True
     ed.tries += 1
+    if ed.pending_bar:
+        slot = _bar_slot(ts, unit)
+        if bar is not None and slot is None and members != expect:      # 成员栏里已经没有他了，人数却不对：说不清，停下
+            halt(ctx, seen, "team_tap_no_effect", "点了成员栏里的人下场，成员栏的人数和算的对不上，停下")
+        ed.same += 1
+        if ed.same <= CHECK_WAITS:
+            ctx.r.pause(0.4)
+            return False
+        if not ed.retapped and slot is not None:
+            ed.retapped, ed.tries, ed.same = True, 0, 0
+            ctx.r.tap(seen, ts.members[slot], f"再点一次（刚才那一下没下场：成员栏第 {slot + 1} 个）", card=True)
+            ctx.log.event("team_retap", act=act, unit=unit, bar=True)
+            ctx.r.pause(BEAT)
+            return False
+        halt(ctx, seen, "team_tap_no_effect", "点了成员栏里的人，一直没下场（补点过一次），停下")
     if card is None:
         if (ed.scrolls, ed.tab_taps) != ed.tap_at:   # 点完以后名单翻过：卡不一定还在屏幕上，翻回它那一行找（翻找有自己的上限）
+            tab, _k = _place(ed, cid)
+            if ts.tab != tab:
+                _tap_tab(ctx, seen, ed, tab)
+                return False
             if not _seek(ctx, seen, ts, ed, cid):
                 halt(ctx, seen, "team_card_lost", "刚点的那张卡在名单上找不到了，停下")
             return False
@@ -597,40 +927,87 @@ def _check_pending(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
     if not ed.retapped:
         ed.retapped, ed.tries, ed.same, ed.tap_at = True, 0, 0, (ed.scrolls, ed.tab_taps)
         ctx.r.tap(seen, card.tap_box, f"再点一次（刚才那一下{'没上场' if want else '没下场'}）", card=True)
-        ctx.log.event("team_retap", act=act, unit=next(u for _t, _k, c, u in ed.pool if c == cid))
+        ctx.log.event("team_retap", act=act, unit=unit)
         ctx.r.pause(BEAT)
         return False
     halt(ctx, seen, "team_tap_no_effect", "点了名单里的角色，对勾一直没有变化（补点过一次），停下")
     return False
 
 
+def _next_item(ed: Edit, ts: TeamScreen) -> None:
+    """下一个要点的：同是下场（或者同是上场）的里面，这一眼就点得到的先点——下场的人在成员栏里认得出、上场的卡就在眼前，
+    都不用换页签、翻名单（2026-12-09）。先下场、后上场的顺序不变（队里满 5 个人时得先请下去才上得来）。"""
+    if not ed.queue:
+        return
+    act = ed.queue[0][0]
+    bar_ok = _member_units(ts) is not None
+    for i, (a, c) in enumerate(ed.queue):
+        if a != act:
+            break
+        unit = next((u for _t, _k, cc, u in ed.pool if cc == c), None)
+        handy = (bar_ok and _bar_slot(ts, unit) is not None) if a == "drop" else _visible(ts, c) is not None
+        if handy:
+            if i:
+                ed.queue.insert(0, ed.queue.pop(i))
+            return
+
+
 def _apply(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit) -> bool:
-    """照排好的顺序一张一张点。全点完返回 True。"""
+    """照排好的顺序一张一张点。全点完返回 True。
+    2026-12-09：下场直接点下面「当前的成员」里的那个人（不用去名单里找他的卡）；上场的卡这一眼看得见就在这里点，不先换到它的属性页签。"""
+    _reconcile(ed, ts)
+    doubt = _reuse_doubt(ed, ts)
+    if doubt and doubt != ed.doubt:              # 头一次对不上：可能是刚点完、画面还没变完的那一眼。歇一下再看一眼，还对不上才退回全看
+        ed.doubt = doubt
+        ctx.log.event("team_layout", result="doubt_once", why=doubt)
+        ctx.r.pause(BEAT)
+        return False
+    if doubt:
+        _full_scan(ctx, ed, doubt)
+        return False
+    ed.doubt = ""
     if ed.pending is not None and not _check_pending(ctx, seen, ts, ed):
         return False
     if not ed.queue:
         ed.phase = "done"
         return True
+    _next_item(ed, ts)
     act, cid = ed.queue[0]
-    tab, _k = _place(ed, cid)
     unit = next(u for _t, _k2, c, u in ed.pool if c == cid)
-    if ts.tab != tab:
-        _tap_tab(ctx, seen, ed, tab)
-        return False
+    if act == "drop":
+        slot = _bar_slot(ts, unit) if _member_units(ts) is not None else None
+        if slot is not None:
+            if ctx.r.tap(seen, ts.members[slot], f"下场：{ctx.eyes.names.name(unit)}（点下面「当前的成员」里的这个人）", card=True) != "changed":
+                ed.queue.pop(0)
+                ed.pending, ed.tries, ed.same, ed.retapped, ed.pending_bar = (act, cid), 0, 0, False, True
+                ed.tap_at = (ed.scrolls, ed.tab_taps)
+            ctx.r.pause(BEAT)
+            return False
     card = _visible(ts, cid)
     if card is None:
+        tab, _k = _place(ed, cid)
+        if ts.tab != tab:
+            _tap_tab(ctx, seen, ed, tab)
+            return False
         if not _seek(ctx, seen, ts, ed, cid):
+            if ed.reuse:                         # 照记下的位置找不到：名单的样子变了，照原来全看一遍再点（不丢下这个人）
+                _full_scan(ctx, ed, f"照记下的位置在名单里找不到{ctx.eyes.names.name(unit)}")
+                return False
             ctx.log.shot(seen.img, "team_card_lost", png=True)
             ctx.log.say(f"      名单里找不到刚才看到的那张卡了（{ctx.eyes.names.name(unit)}），这一个不{'上' if act == 'add' else '下'}了，接着弄别的。")
             ctx.log.event("team_card_lost", units=[unit], act=act)
             ed.queue.pop(0)
             ed.seek, ed.seek_at = 0, None
         return False
+    if act == "add" and (card.busy or card.selected) and ed.reuse:
+        _full_scan(ctx, ed, f"{ctx.eyes.names.name(unit)}的卡{'编在别的队伍里' if card.busy else '已经打了勾'}，和算的不一样")
+        return False
     ed.seek, ed.seek_at = 0, None
     first = act == "add" and ed.added == 0       # 上场要「想一想」的只有这一队的第一个人，后面几个是接着点
     if ctx.r.tap(seen, card.tap_box, f"{'上场' if act == 'add' else '下场'}：{ctx.eyes.names.name(unit)}", think=first, card=True) != "changed":
         ed.queue.pop(0)
         ed.pending, ed.tries, ed.same, ed.retapped, ed.tap_at = (act, cid), 0, 0, False, (ed.scrolls, ed.tab_taps)
+        ed.pending_bar = False
         ed.added += act == "add"
     ctx.r.pause(BEAT)
     return False
@@ -657,7 +1034,10 @@ def _finish(ctx: Ctx, seen: Seen, ts: TeamScreen, ed: Edit, fill: bool) -> None:
         if eb is None or eb.get("fight") is not f:
             eb = ctx.services["equip_back"] = {"fight": f, "todo": set(), "done": set(), "dir": "", "taps": 0}
         eb["todo"].add(ed.boss_tab)
+    if ed.boss_tab == 3:
+        _note_placed(ctx, ed)                    # 开打时记下三队各是谁（下一场首领战队伍 1 沿用名单用）
     if 0 < ed.boss_tab < 3:
+        _note_placed(ctx, ed)
         if ctx.r.tap(seen, BOX["team.start"], f"队伍{ed.boss_tab + 1}（队伍 {ed.boss_tab}：{f'{members} 人' if fill else '留空'}）") != "changed":
             ctx.services.pop("edit", None)
         ctx.r.pause(BEAT + 0.3)
@@ -680,6 +1060,11 @@ def _start_battle(ctx: Ctx, seen: Seen, boss_tab: int, members: int) -> None:
         return
     if not boss_tab:
         _remember_team(ctx, members)
+    else:
+        bp = ctx.services.get("boss_pool")
+        placed = bp.get("placed", {}) if bp and bp.get("fight") is f else {}
+        ok = bool(bp) and not bp.get("pdoubt") and all(k in placed for k in (1, 2, 3))
+        ctx.state.boss_left = {k: sorted(placed[k]) for k in (1, 2, 3)} if ok else None
     label = f"战斗开始（首领战，队伍 3：{members} 人）" if boss_tab else f"战斗开始（{members} 人）"
     if ctx.r.tap(seen, BOX["team.start"], label) != "changed":
         f.started = time.time()

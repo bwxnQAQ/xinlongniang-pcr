@@ -61,9 +61,15 @@ class Scratch:
     glow_search: int = 0                         # 一直没看到发光的格子、拖地图去找过几次
     pending_ly: int | None = None                # 正要走上去的那一格在哪一行
     pending_kind: str | None = None              # 地图上看那一格是什么（normal / extreme / boss / None = 非战斗或没认出来）
+    pending_fight: Any = None                    # 点那一格的时候 state.fight 是哪一场（之后开打的是新的一场；还是这一场 = 没开打）
+    pending_move: str | None = None              # 点那一格以后「移动目标确认」上写的类型（确认没点成时补记这一步用）
     fix_wait: int = 0                            # 眼前的格子和记着的位置对不上：先等了几轮再看（画面可能还在变）
     join_tries: int = 0                          # 「角色加入」上名字还没显示全，等了几次
     join_done: bool = False                      # 这一个「角色加入」已经记过了
+    join_found: dict[int, Any] = field(default_factory=dict)    # 这一个「角色加入」读到的行：{从上往下第几行: Joined}（人多要往上拖着读）
+    join_offset: float = 0.0                     # 列表往上拖过多少像素（量出来的）
+    join_ref: float = 0.0                        # 刚往上拖过：拖之前最下面那一整行小头像的中心 y（拖之前那一眼的画面放在 ctx.services["join_prev"]）
+    join_swipes: int = 0                         # 往上拖了几次
     choice_tries: int = 0                        # 三选一页面上的字还没显示全，等了几次
     settle_tries: int = 0                        # 三选一的卡片还在往上滑（「选择」按钮不在一条线上），等了几次
     stuck_pick: tuple[str, str, int] | None = None   # 三选一点了「选择」页面一直没走：(哪种题, 候选, 选的第几个)，同一道题再见到照它再点
@@ -115,6 +121,14 @@ class RunState:
     # 首领战的三队游戏另外存，编首领战不动它（2026-12-06 排查包 145533：打完区域 3 首领，下一场的队里还是首领战之前那一场的人）。None = 不知道
     team_now: list[int] | None = None
     team_now_hands: int = -1                     # 记 team_now 的时候你手动操作过模拟器几次：之后又动过，就不当真（可能动过队伍）
+    # 「队伍编组」名单按属性页签看全的那一次记下的样子（2026-12-09 用户要的「编队能省的操作都省」）：
+    # {"tabs": {页签: [(角色编号或 None, 借来的), …按名单上的先后]}, "units": [...], "unknown": 认不出的张数, "hands": 那时手动操作过几次, "full_tabs": [...]}
+    # 下一次编队名单没少人、你没动过模拟器、新加入的人都认得出属性：只重看新来的人所在的页签，别的页签照这里的位置找。None = 没有（或者不能用了）
+    team_layout: dict | None = None
+    # 首领战的三队里各是谁：这一局最近一次首领战开打时工具自己编好的 {队伍号: [角色编号]}（2026-12-09）。
+    # 新的一局三队都是空的（12-09 真机第 1 局：上一局最终首领编满了三队，这一局区域首领进去三队都空着）。
+    # 首领战队伍 1 沿用 team_layout 时，按它算别的队伍里有谁（卡上写着「队伍N」）。None = 说不准（编到一半、成员认不全）
+    boss_left: dict | None = field(default_factory=dict)
     ex_moved: bool = False                       # 首领战编队时自动装备过特别装备（「选择其他角色装备中的特别装备」会把单队那几个人身上的拿走）
     wins: dict[str, int] = field(default_factory=lambda: {k: 0 for k in BATTLE_KINDS})
     losses: int = 0

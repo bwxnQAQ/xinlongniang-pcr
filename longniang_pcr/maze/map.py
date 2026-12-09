@@ -111,11 +111,13 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     r.log.say(f"      能走的格子有 {len(rc)} 个（{'、'.join(x.row_name + ':' + KIND_NAMES.get(x.label, '？') for x in rc)}）"
               + (f"；按路线走{tile.row_name}边，后面是 {s.route.text()}" if s.route and s.route.path else ""))
     t.pending_ly, t.pending_kind = tile.ly, tile.label
+    t.pending_fight, t.pending_move = s.fight, None
     if not took(tap_wait(ctx, seen, tile.tap_box, f"第 {len(s.moves) + 1} 格：{tile.row_name}边那格（{KIND_NAMES.get(tile.label, '？')}）", think=True)):
         # 没点成（点之前画面已经变了，或者点了一直没弹确认）：这一格不算「点了」，回到地图时也就不会当成「没弹确认就进去了」记一步
         # （2026-12-07 排查包 185347：印记格拿完印记，地图先露一下、人物脚下那格还亮着，点它之前弹出了「角色加入」；
         #  以前这里还记着「点了这一格」，关掉「角色加入」回到地图就多记了一步，往后差一列，当成「走不到尽头」撤退了）
         t.pending_ly, t.pending_kind = None, None
+        t.pending_fight, t.pending_move = None, None
     return None
 
 
@@ -389,15 +391,31 @@ def _blind_pick(ctx: Ctx, rc: list):
 
 def _implicit_step(ctx: Ctx) -> None:
     """上一下点的那一格没弹「移动目标确认」就直接进了内容，现在处理完回到地图了：那一格算走过了。
-    接手进行中的一局时会这样——人物本来就站在那一格上、内容还没处理完（2026-12-02 真机：不记这一步，下一列就对不上，当成走不通撤退了）。"""
+    接手进行中的一局时会这样——人物本来就站在那一格上、内容还没处理完（2026-12-02 真机：不记这一步，下一列就对不上，当成走不通撤退了）。
+    玩家在「移动目标确认」上自己点了确认、把那一格走完了，也是这样（2026-12-09 排查包 215228）。
+    这一格是什么：点了它以后才开打的那一场 → 确认框上写的 → 全图记下的。state.fight 还是点之前那一场的话不算：
+    那是上一格的（215228：事件格被记成了上一格的普通战，估分多算了一场普通战，实际 50,000 估成 50,200）。"""
     s, t, m = ctx.state, ctx.state.tmp, ctx.state.area_map
     ly, t.pending_ly = t.pending_ly, None
+    before, seen_kind = t.pending_fight, t.pending_move
+    t.pending_fight, t.pending_move = None, None
     known = sorted(m.rows.get(s.col + 1, {}))
     row = min(known, key=lambda y: abs(y - ly), default=ly)
-    kind = (s.fight.kind if s.fight is not None else None) or m.kind(s.col + 1, row) or "unknown"
+    fought = s.fight if s.fight is not None and s.fight is not before else None
+    on_map = m.kind(s.col + 1, row)
+    if fought is not None and fought.kind:
+        kind, src = fought.kind, "fight"
+    elif seen_kind:
+        kind, src = seen_kind, "move"
+    else:
+        kind, src = on_map or "unknown", "map"
     s.step_on(kind, row)
-    ctx.log.say("      刚才点的那一格没弹「移动目标确认」就进去了（人物本来就站在这一格上）：这一格算走过了。")
-    ctx.log.event("implicit_step", col=s.col, ly=row, tile=kind)
+    what = KIND_NAMES.get(kind, "没认出来的格子")
+    if seen_kind is not None:
+        ctx.log.say(f"      刚才点的那一格弹了「移动目标确认」、确认不是我点的（我停手的时候走过去了）：这一格（{what}）算走过了。")
+    else:
+        ctx.log.say(f"      刚才点的那一格没弹「移动目标确认」就进去了（人物本来就站在这一格上）：这一格（{what}）算走过了。")
+    ctx.log.event("implicit_step", col=s.col, ly=row, tile=kind, by=src)
 
 
 def _check_position(ctx: Ctx, view, rc: list) -> bool:
@@ -584,6 +602,7 @@ def on_move(ctx: Ctx, seen: Seen) -> LapResult | None:
         halt(ctx, seen, "move_type_unreadable", "「移动目标确认」里写的格子类型没认出来，停下")
     ctx.log.say(f"      这一格是：{MOVE_NAMES[kind]}")
     ctx.log.event("move_type", tile=kind)
+    t.pending_move = kind                        # 确认要是没点成（你在动模拟器、自己点了确认），回到地图补记这一步时用
     if kind == "boss" and s.area == 5 and s.settled != "fight":      # 地图上没认出下一格是首领、到了确认框才知道
         held = _final_gate(ctx, seen) if not s.settled else None
         if s.settled != "fight":
@@ -601,6 +620,7 @@ def on_move(ctx: Ctx, seen: Seen) -> LapResult | None:
     if s.area_map is not None and s.cur_ly is not None and kind in BATTLE_KINDS:
         s.area_map.set_tile(s.col, s.cur_ly, kind, True)
     t.arriving, t.arrive_wait, t.pending_ly = True, 0, None
+    t.pending_fight, t.pending_move = None, None
     ctx.r.wait_leave(seen.page)
     return None
 
