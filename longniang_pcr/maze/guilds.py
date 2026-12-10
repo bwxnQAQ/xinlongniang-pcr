@@ -3,6 +3,8 @@
 - 名字和认它用的关键字在 GUILDS 里（公会选择页上「王宫骑士团」下面还有一行（NIGHTMARE），「美食殿」有的地方写「美食殿堂」，所以按关键字认）；
 - 「刷分」= 不指定公会，让工具挑：默认咲恋救济院（用户定的），等每个打过的公会都攒了几局成绩以后，改挑平均估分最高的那个；
 - 每局走到最终首领跟前时算的“打掉最终首领能得多少分”、用了多久，按公会记在 data/learned/guilds.json。
+  记录全部留着，「统计」算全部结算了的局；「刷分」挑公会只看每个公会最近 RECENT 局（2026-12-11 用户定；以前每个公会只留 60 局，
+  新的一局挤掉最老的一局，统计里的局数会越打越少）。
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ SCORE = "刷分"                  # 界面和设置里的特殊选项：让工�
 SCORE_DEFAULT = "咲恋救济院"
 MARKS = {"慈乐之音": "guild_cile"}      # 有名字模板的公会（没有读字的组件时也认得出）
 MIN_RUNS = 3
-KEEP = 60                       # 每个公会留最近这么多局的成绩
+RECENT = 60                     # 「刷分」挑公会只看每个公会最近这么多局（记录本身不删）
 
 
 def canon(name: Any) -> str | None:
@@ -78,7 +80,6 @@ class GuildBook:
         rs = self.runs.setdefault(guild, [])
         rs.append({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "score": int(score) if score else None,
                    "minutes": round(float(minutes), 1) if minutes else None, "result": result})
-        del rs[:-KEEP]
 
     def save(self) -> None:
         if self.path is None:
@@ -90,11 +91,12 @@ class GuildBook:
             pass
 
     def scored(self, guild: str) -> list[int]:
-        """算过分的局（走到最终首领跟前算的“打掉它能得多少分”：结算了的、停在跟前的、没到分撤退的都算）——「刷分」挑公会用这个。"""
-        return [int(r["score"]) for r in self.runs.get(guild, []) if r.get("score") and r.get("result") in ("final", "cleared")]
+        """最近 RECENT 局里算过分的局（走到最终首领跟前算的“打掉它能得多少分”：结算了的、停在跟前的、没到分撤退的都算）——「刷分」挑公会用这个。
+        和以前每个公会只留 60 局时算的一样：更早的局留着给「统计」，不进刷分的平均。"""
+        return [int(r["score"]) for r in self.runs.get(guild, [])[-RECENT:] if r.get("score") and r.get("result") in ("final", "cleared")]
 
     def settled(self, guild: str) -> list[dict[str, Any]]:
-        """结算了的局（打掉最终首领、结算了，记了分的）——「统计」那一栏只算这些，撤退的、停在最终首领跟前的不算（2026-12-09 你定的）。"""
+        """结算了的局（打掉最终首领、结算了，记了分的），全部记录里的——「统计」那一栏只算这些，撤退的、停在最终首领跟前的不算（2026-12-09 你定的）。"""
         return [r for r in self.runs.get(guild, []) if r.get("result") == "cleared" and r.get("score")]
 
     def avg(self, guild: str) -> tuple[float, int]:
@@ -117,7 +119,7 @@ class GuildBook:
 
     def table(self) -> list[dict[str, Any]]:
         """「统计」那一栏，每个打过的公会一行：结算了的局数、平均分、最高分、一局平均用时——撤退的、停在最终首领跟前的不算（2026-12-09 你定的）。
-        分数是走到最终首领跟前算的“打掉它以后的最终分数”。按平均分从高到低。"""
+        分数是走到最终首领跟前算的“打掉它以后的最终分数”。算全部记录（不像「刷分」只看最近 RECENT 局）。按平均分从高到低。"""
         out = []
         for g, rs in self.runs.items():
             done = self.settled(g)

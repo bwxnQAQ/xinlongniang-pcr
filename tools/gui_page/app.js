@@ -432,11 +432,12 @@ function tbl(head, rows){
 }
 let runsOpen = true;                 // 「运行记录」那一块开着没有（重画的时候照旧）
 async function loadStats(){          // 统计：各公会的成绩、运行记录（照 V1.14：每跑一次一条，新的在前；整块能收起，每一条也能点开 / 收起。2026-12-04 16:14 用户定）
+                                     // 表头「结算局数」：只算结算了的局，标题不加括号（2026-12-11 用户定）
   try {
     const s = await api('/api/stats');
     const g = (s.guilds || []).filter(r => r.scored), runs = s.runs || [];
     let h = '';
-    if (g.length) h += '<h4>各公会的成绩</h4>' + tbl(['公会', '局数', '平均', '最高', '一局约几分钟'], g.map(r => [r.guild, r.scored, r.avg, r.best, r.minutes]));
+    if (g.length) h += '<h4>各公会的成绩</h4>' + tbl(['公会', '结算局数', '平均', '最高', '一局约几分钟'], g.map(r => [r.guild, r.scored, r.avg, r.best, r.minutes]));
     if (runs.length) h += '<details class="runs"' + (runsOpen ? ' open' : '') + ' ontoggle="runsOpen = this.open"><summary>运行记录</summary><div class="runlist">' +
       runs.map((r, i) => '<details' + (i === 0 ? ' open' : '') + '><summary>' + esc(r.when) + '　' + esc(r.title) + (r.head ? '　' + esc(r.head) : '') +
         '</summary><pre>' + esc(r.text) + '</pre></details>').join('') + '</div></details>';
