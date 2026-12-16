@@ -324,11 +324,38 @@ async function run(key){
   detail(true);
   poll();
 }
+let savingFallback = false;
+function drawFallback(){
+  const {capture, touch} = menu.fallback;
+  $('skipCapture').checked = capture;
+  $('skipTouch').checked = touch;
+  $('fallbackState').textContent = savingFallback ? '保存中…' : capture || touch ? '全局生效中' : '未启用';
+  $('fallbackHint').textContent = (capture ? '截图从 ADB 开始。' : '') +
+    (touch ? '触控从 MaaTouch 开始。' : '') + '适用于所有任务，重启后保留。';
+}
+async function saveFallback(){
+  const value = {capture: $('skipCapture').checked, touch: $('skipTouch').checked};
+  savingFallback = true;
+  setButtons();
+  $('fallbackState').textContent = '保存中…';
+  try {
+    const r = await api('/api/fallback', value);
+    if (!r.ok) throw new Error(r.msg || '降级设置未保存');
+    menu.fallback = value;
+  } catch (e) {
+    await tellBox(e.message);
+  } finally {
+    savingFallback = false;
+    drawFallback();
+    setButtons();
+  }
+}
 function setButtons(){
+  $('skipCapture').disabled = $('skipTouch').disabled = running || savingFallback;
   for (const b of document.querySelectorAll('button[data-key]')){
     if (b.dataset.t === undefined) b.dataset.t = b.title || '';
     const why = simWhy(b.dataset.key) || noProgress(b.dataset.key);
-    b.disabled = running || (b.dataset.key === 'maze' && !menu.maze.ready) || !!why;
+    b.disabled = running || savingFallback || (b.dataset.key === 'maze' && !menu.maze.ready) || !!why;
     b.title = why || b.dataset.t;
   }
   for (const el of document.querySelectorAll('[data-lock]'))          // 练度那一行：有功能在跑时不能改（它正用着某一个练度）
@@ -640,6 +667,8 @@ window.addEventListener('pagehide', () => { if (!gone) navigator.sendBeacon('/ap
   const l = document.createElement('link'); l.rel = 'icon'; l.type = 'image/png'; l.href = u; document.head.appendChild(l);
   try { if (localStorage.getItem('xlnpcr_detail') === '1') detail(true); } catch (e) {}
   menu = await api('/api/menu');
+  drawFallback();
+  $('skipCapture').onchange = $('skipTouch').onchange = saveFallback;
   firstRun = !!menu.first_run;
   acc = menu.accounts || null;
   drawFirst(); drawHero(); drawLists(); drawScan(); loadStats(); drawSimLine(menu.sim); poll(); setInterval(poll, 450);

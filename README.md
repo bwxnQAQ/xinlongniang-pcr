@@ -22,6 +22,15 @@
   - 下载 PCRCalculator 的模拟程序（GitHub），以及模拟程序自行下载游戏数据和战斗资源。
   - 每次打开主界面时，向 GitHub 查询新龙娘pcr 和 PCRCalculator 是否有新版本；有新版本时自动更新（见「自动更新」）。
 
+## MuMu 截图与触控
+
+正常使用仍然双击 `新龙娘pcr.exe`，无需安装 MAA。截图和触控分别优先使用 MuMu 接口，当前通道可在「输出」的「已连接」一行查看。
+
+- 截图依次尝试 MuMu、ADB 原始、ADB gzip、ADB PNG。
+- 触控依次尝试 MuMu、[MaaTouch](https://github.com/MaaAssistantArknights/MaaTouch/blob/master/LICENSE)、[MiniTouch](https://github.com/DeviceFarmer/minitouch/blob/master/LICENSE)、ADB MotionEvent。MaaTouch 和 MiniTouch 均采用 Apache License 2.0。两个程序均[随包提供](longniang_pcr/ops/device/agents/README.md)，降级无需联网下载。程序来自 [MAA 固定版本](https://github.com/MaaAssistantArknights/MaaAssistantArknights/tree/98ab62be141ccaf25495f1ad6c50c9056af6542e/resource/minitouch)，校验 SHA-256 后通过 ADB 在当前实例临时运行，正常退出时清理。仅支持 tap/swipe 的设备无法完成逐点拖动。
+- 备用通道可能较慢。手势结束后，约每分钟在截图时检查能否恢复。触控中断后不会跨通道重放动作，无法确认页面变化或抬手失败时会停止。
+- 「MuMu 降级测试」的两个开关默认关闭，勾选后跳过对应的原生通道。对所有账号的首次设置、扫描和迷宫生效，重启后仍保留。测试结束后请取消勾选。
+
 ## 环境要求
 
 - 64 位 Windows 10 / 11。

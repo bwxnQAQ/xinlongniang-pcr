@@ -99,7 +99,7 @@ def check_device(say: Any, log: RunLog) -> tuple[dict[str, Any], Any]:
         out["shot_ok"] = img is not None and float(np.asarray(img).std()) > 2.0
         say("      " + ("✓ 截得到画面。" if out["shot_ok"] else "× 截到的画面是一片纯色：模拟器是不是最小化了、或者还在启动？把它打开放着再试。"))
         out["touch_ok"] = bool(getattr(dev, "can_touch", False))
-        say("      " + ("✓ 触摸接口可用。" if out["touch_ok"] else "× 没有能用的触摸接口：工具点不了游戏。把 MuMu 更新到最新版再试；还不行把这次的记录给我。"))
+        say("      " + ("✓ 逐点触控已就绪（未发送测试点击）。" if out["touch_ok"] else "× 所有逐点触控通道均不可用，请检查 ADB 及随包组件。"))
         if out["shot_ok"]:
             log.shot(img, "first_run", png=True)
     finally:

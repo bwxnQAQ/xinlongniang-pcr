@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from longniang_pcr.maze.options import RunOptions
+from longniang_pcr.ops.device.device import GestureInterrupted
 from longniang_pcr.ops.runner import Halt, Runner, Seen
 from longniang_pcr.maze.state import CONFIRMED, DEPARTED, INSIDE, LapResult, RunState
 
@@ -89,9 +90,13 @@ class Loop:
     def run(self) -> LapResult:
         ctx, r = self.ctx, self.ctx.r
         t0, last, same = time.time(), "", 0
+        interrupted_page = None
         ctx.came_from = prev = ""
         while True:
             seen = r.observe()
+            if seen.page == interrupted_page:
+                raise Halt("触控中断后仍在原页面，停止以免重复操作")
+            interrupted_page = None
             mark_rejoin(ctx)
             entry = self.pages.get(seen.page)
             if (entry is not None and ctx.state.stage < CONFIRMED <= entry.stage and getattr(ctx.opts, "resume", False)
@@ -110,7 +115,17 @@ class Loop:
                 raise Halt(f"在「{seen.res.name}」上做了 {same - 1} 步画面都没变（按钮可能是灰的，或者这个页面处理得不对），停下")
             ctx.fresh = False
             ctx.came_from, prev = prev, seen.page
-            result = entry.handle(ctx, seen)
+            try:
+                result = entry.handle(ctx, seen)
+            except GestureInterrupted as exc:
+                # 不重新执行未确认的操作，只有识别到不同页面才能重新分派。
+                r.log.say(f"  ! {exc}，正在重新识别页面")
+                r.settled = None
+                current = r.look()
+                if not current.res.known or current.page == seen.page:
+                    raise Halt("触控中断后无法确认页面已切换，请核对游戏状态后继续") from exc
+                interrupted_page = prev = seen.page
+                continue
             if ctx.fresh:
                 last, same = "", 0
             if result is not None:

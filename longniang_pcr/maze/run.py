@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     log.say(f"  已连接 {d['serial']}（{d['size'][0]}×{d['size'][1]}），截图：{d['screenshot']}，触摸：{d['touch']}")
     log.event("device", **d)
     if not dev.can_touch:
-        log.say("  × MuMu 的触摸接口没连上，这一项做不了（工具只用这个接口点，不用别的办法）。")
+        log.say("  × 没有可用的逐点触控通道，请检查上方的设备诊断。")
         dev.close()
         sim.close()
         log.close()
