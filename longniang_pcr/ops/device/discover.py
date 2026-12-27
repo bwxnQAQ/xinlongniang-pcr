@@ -12,7 +12,7 @@ import numpy as np
 
 from longniang_pcr.ops.device import mumu, win32
 from longniang_pcr.ops.device.adb import Adb
-from longniang_pcr.ops.device.nemu_ipc import NemuIpc, call_with_timeout
+from longniang_pcr.ops.device.nemu_ipc import NemuIpc, NemuTimeout, call_with_timeout
 
 GAME_HINT = re.compile(r"priconne|princessconnect", re.I)
 DEFAULT_GAME = "com.bilibili.priconne"  # 公主连结国服（B 服）
@@ -256,11 +256,12 @@ def nemu_candidates(t: Target) -> list[tuple[Path, Path]]:
 
 
 def open_nemu(t: Target, rep: Any) -> NemuIpc | None:
-    """连上 MuMu 的截图接口。失败返回 None（原因写进报告）。"""
+    """连接并确定显示屏。像素读取由截图管理器单独验证。"""
     attempts = []
     for dll, folder in nemu_candidates(t):
         rec: dict[str, Any] = {"dll": str(dll), "folder": str(folder), "index": t.index}
         attempts.append(rec)
+        n = None
         try:
             n = NemuIpc(dll).load()
             if not n.connect(folder, t.index):
@@ -279,52 +280,24 @@ def open_nemu(t: Target, rep: Any) -> NemuIpc | None:
                 call_with_timeout(n.resolution, 10.0)
             except Exception as e:  # noqa: BLE001
                 rec["resolution_error"] = f"{type(e).__name__}: {e}"
-                if n.display_id != 0:
-                    n.display_id = 0
-                    call_with_timeout(n.resolution, 10.0)
+                if n.display_id == 0 or isinstance(e, NemuTimeout):
+                    raise
+                n.display_id = 0
+                call_with_timeout(n.resolution, 10.0)
             rec["resolution"] = [n.width, n.height]
             rec["display_id_used"] = n.display_id
-            call_with_timeout(n.capture, 10.0)  # 真截一张，确认这条路是通的（卡住也只等 10 秒）
             rec["result"] = "成功"
             rep.put("nemu_attempts", attempts)
             return n
         except Exception as e:  # noqa: BLE001
             rec["result"] = f"{type(e).__name__}: {e}"
+            if n and n.handle and not isinstance(e, NemuTimeout):
+                n.disconnect()
     rep.put("nemu_attempts", attempts)
     return None
 
 
-# ---------------------------------------------------------------- 统一的截图入口
-
-
-class Grabber:
-    """按“MuMu 接口 → ADB 原始 → ADB PNG”的顺序挑一个能用的截图方式。"""
-
-    def __init__(self, t: Target, nemu: NemuIpc | None):
-        self.t = t
-        self.nemu = nemu
-        self.name = ""
-        self._fn: Any = None
-
-    def pick(self, rep: Any | None = None) -> bool:
-        options = []
-        if self.nemu is not None:
-            options.append(("MuMu 接口", self.nemu.capture))
-        options.append(("ADB 原始", self.t.adb.screencap_raw))
-        options.append(("ADB PNG", self.t.adb.screencap_png))
-        for name, fn in options:
-            try:
-                img = fn()
-                if isinstance(img, np.ndarray) and img.ndim == 3 and img.shape[0] > 100:
-                    self.name, self._fn = name, fn
-                    return True
-            except Exception as e:  # noqa: BLE001
-                if rep is not None:
-                    rep.warn(f"截图方式「{name}」不可用：{type(e).__name__}: {e}")
-        return False
-
-    def grab(self) -> np.ndarray:
-        return self._fn()
+# ---------------------------------------------------------------- 截图测速
 
 
 def bench(fn: Any, n: int, warmup: int = 1) -> tuple[list[float], Any]:

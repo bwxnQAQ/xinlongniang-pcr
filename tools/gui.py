@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from gui_sim import SimKeeper  # noqa: E402
 from longniang_pcr.sim.server import open_local  # noqa: E402
 from longniang_pcr.sim.simulator import OFF  # noqa: E402
 from longniang_pcr import __version__, paths  # noqa: E402
+from longniang_pcr.ops.device.test_mode import FallbackMode
 from longniang_pcr.maze import guilds
 from longniang_pcr.ui import runlog
 from longniang_pcr.ui.console import PROGRESS_MARK  # noqa: E402
@@ -453,6 +455,7 @@ class Launcher:
                          "specs": [dict(s, value=values[s["key"]]) for s in RunOptions.specs()],
                          "guilds": [guilds.SCORE] + list(guilds.NAMES)},
                 "scan": rows("scan"), "accounts": self.accounts(), "other": rows("other"), "test": rows("test"), "flags": dict(prefs.get("flags") or {}), "sim": self.sim.info(),
+                "fallback": asdict(FallbackMode.load()),
                 "devmode": self.devmode(), "first_run": self.first,
                 "dev": {"claude": {"on": self.claude_on(), "key": self.has_key()}} if self.has_dev() else None}
 
@@ -605,6 +608,17 @@ class Server:
                     ok, msg = la.send(str(body.get("text", ""))[:200])
                 elif path == "/api/stop":
                     ok, msg = la.stop(bool(body.get("force")))
+                elif path == "/api/fallback":
+                    if la.running():
+                        ok, msg = False, "请等当前任务结束后再更改降级测试。"
+                    elif not all(type(body.get(k)) is bool for k in ("capture", "touch")):
+                        ok, msg = False, "降级选项无效"
+                    else:
+                        try:
+                            FallbackMode(body["capture"], body["touch"]).save()
+                            ok, msg = True, ""
+                        except OSError as e:
+                            ok, msg = False, f"降级设置未保存：{e}"
                 elif path == "/api/flag":
                     la.set_flag(str(body.get("name", ""))[:40], bool(body.get("value", True)))
                     ok, msg = True, ""

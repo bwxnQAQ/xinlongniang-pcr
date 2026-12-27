@@ -281,7 +281,7 @@ def main() -> int:
         log.say(f"  已连接 {d['serial']}（{d['size'][0]}×{d['size'][1]}），截图：{d['screenshot']}，触摸：{d['touch']}")
         log.event("device", **d)
         if not dev.can_touch:
-            raise Halt("MuMu 的触摸接口没连上，这一项做不了")
+            raise Halt("没有可用的逐点触控通道，请检查设备日志")
         stop = StopFlag()
         watcher = HotkeyWatcher(stop, str(cfg.get("stop_key", "F12"))).start()
         human = Human(dev, HumanParams.from_dict(cfg.get("human")), stop)
