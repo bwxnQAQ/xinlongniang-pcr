@@ -29,6 +29,7 @@ from longniang_pcr.ops import perf as PF
 from longniang_pcr.account import profiles
 from longniang_pcr.account.store import Account
 from longniang_pcr.judge import Judge, JudgeDown
+from longniang_pcr.sim import cache as CA
 from longniang_pcr.sim.simulator import SimDown, Simulator, cn_time_text
 from longniang_pcr.ops.names import NameBook
 from longniang_pcr.maze.options import RunOptions, queue_text
@@ -350,9 +351,22 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         log.say(f"  判断模块准备好了：账号 {len(account.units)} 个角色（{account.source}，{account.updated}），游戏资料认识 {len(judge.units)} 个角色、"
                 f"{len(judge.relics)} 件遗物，难度 {judge.difficulty}。"
                 f"头像库认识 {len(faces.known())} 个角色；读字的组件：{'可用' if ocr.available() else '没装好（名字读不了，只靠头像认）'}。")
+        dk = CA.disk_report(sim.cache.path)
+        if dk.get("low"):
+            log.say("  ! " + CA.disk_text(dk, sim.cache.cap))
+        if judge.no_build:
+            log.say(f"  另有 {len(judge.no_build)} 个角色账号里没有、游戏资料里黎明界 NPC 表也没有（多半是还没实装、或者资料比游戏旧的新角色），"
+                    "拼不出练度：路上碰到了当认不出，不选、不算，接着跑。")
+            log.event("no_build", units=sorted(judge.no_build))
         eyes = Eyes(book, faces, NameBook(judge.units), load_enemies(paths.PROJECT_ROOT / "data"), load_buttons(paths.PROJECT_ROOT / "assets"))
         eyes.relic_table = judge.relics
         gbook = GD.GuildBook(paths.PROJECT_ROOT / "data" / "learned" / "guilds.json")
+        if gbook.moved is not None:
+            log.say(f"  各公会的成绩记录（data\\learned\\guilds.json）读出来是坏的：原文件另存成了 {gbook.moved.name}，成绩从头记。")
+            log.event("guilds_moved", to=gbook.moved.name)
+        elif gbook.unread:
+            log.say("  各公会的成绩记录（data\\learned\\guilds.json）这次没读成（可能被别的程序占着）：这一轮的成绩存的时候接到原来的后面，"
+                    "到时候还读不成就先不存，不会把原来的盖掉。")
         shared = {"event_defaults": event.load_defaults(paths.PROJECT_ROOT / "data"), "soak": soak,
                   "soak_file": paths.PROJECT_ROOT / "logs" / "soak.json", "judge_times": judge_times, "keep_stats": keep_stats}
         if opts.equip:

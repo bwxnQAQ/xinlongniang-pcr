@@ -17,7 +17,7 @@ BASIC = "basic"              # 基础选项：编完队自动装备特别装备�
 PERF = "perf"                # 性能选项：性能档位、判断时间（2026-12-04 用户要的）、普通战斗不换队、四个后台提前算的开关
 PICK = "pick"                # 凹分选项里的：选遗物奖励只选高星（2026-12-04 15:50 用户定）
 REROLL = "reroll"            # 凹分选项里的：「不合意就重开」那一组
-BG_SUFFIX = "（提升占用但提速并使准确度上升）"     # 四个后台提前算的开关后面都写这一句（2026-12-07 用户定，默认都不勾）
+# 四个后台提前算的开关默认都不勾（2026-12-07 用户定）。名字后面原来跟着「（提升占用但提速并使准确度上升）」，2026-12-27 用户说删掉这句说法，只留名字
 
 
 def _opt(default: Any, label: str, kind: str, remember: bool = True, lo: int = 0, hi: int = 0, note: str = "",
@@ -52,15 +52,15 @@ class RunOptions:
                                 "队伍是前面那一场留下的，不一定适合这一场，所以分数会低一些。输了照常换队重打（这一队算输过的，不再上）。"
                                 "极难、首领战照常换队；队里不到 5 个人也照常换队")
     # 判断模块在后台提前算的四种，各一个开关（2026-12-07 02:07 用户定：放在性能选项里，默认都不勾）。不勾的那种就不算，到了再当场判断
-    bg_retry: bool = _opt(False, "战斗时跑正常判断" + BG_SUFFIX, "bool", group=PERF,
+    bg_retry: bool = _opt(False, "战斗时跑正常判断", "bool", group=PERF,
                           note="每场战斗一开打，判断模块在后台用完整方法把这一场再找一遍队（正在打的、输过的都排除）。万一输了，重打直接用它的结果，"
                                "不用再当场判断，队也找得更好。每场都打赢就用不上。战斗的时候多占 CPU")
-    bg_boss: bool = _opt(False, "提前算首领" + BG_SUFFIX, "bool", group=PERF,
+    bg_boss: bool = _opt(False, "提前算首领", "bool", group=PERF,
                          note="进入区域 3、区域 5 以后，趁道中空闲用完整方法提前算这一层的首领（最终首领只在勾了「使用门票」时算）；"
                               "来了人、拿了遗物就换成新的局面接着算。打首领时局面对得上就直接用算好的方案，对不上也拿它找到的好队当起点")
-    bg_marks: bool = _opt(False, "提前算印记" + BG_SUFFIX, "bool", group=PERF,
+    bg_marks: bool = _opt(False, "提前算印记", "bool", group=PERF,
                           note="下一格是连结印记格时，后台先把五个属性的随机印记 ×3 都量一遍，到了印记页面从量好的里挑（没算完的到了页面接着量）")
-    bg_quests: bool = _opt(False, "提前算关卡" + BG_SUFFIX, "bool", group=PERF,
+    bg_quests: bool = _opt(False, "提前算关卡", "bool", group=PERF,
                            note="每次角色加入、看完两只首领、极难或首领战打赢以后，后台先用快速判断算这一层普通战斗的通用队、接下来的首领、"
                                 "这一层的极难，到了编队接着用。名单大了以后每次要算 1 分钟左右，四个里最占 CPU")
     high_star: bool = _opt(False, "选遗物奖励只选高星", "bool", group=PICK,
@@ -95,8 +95,8 @@ class RunOptions:
         return {job: bool(getattr(self, key)) for key, job in BG_KEYS.items()}
 
     def background_names(self) -> list[tuple[str, bool]]:
-        """四个后台提前算的开关：(不带括号的名字, 勾没勾)，开工前的说明照它列。"""
-        return [(f.metadata["label"].replace(BG_SUFFIX, ""), bool(getattr(self, f.name))) for f in fields(self) if f.name in BG_KEYS]
+        """四个后台提前算的开关：(名字, 勾没勾)，开工前的说明照它列。"""
+        return [(f.metadata["label"], bool(getattr(self, f.name))) for f in fields(self) if f.name in BG_KEYS]
 
     def judge_seconds(self) -> dict[str, float]:
         """判断模块每类题的时限（覆盖设置里的 judge.seconds）：首领战用「首领判断时间」，别的都用「判断时间」。"""

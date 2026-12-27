@@ -416,13 +416,23 @@ function drawChips(f){
   if (f.guild) c.push('<span class="chip gold"><b>' + esc(f.guild) + '</b></span>');
   if (f.train) c.push('<span class="chip">训练 <b>' + esc(f.train) + '</b> 关</span>');
   if (f.lap) c.push('<span class="chip">第 <b>' + esc(f.lap) + '</b>' + (f.laps ? ' / ' + esc(f.laps) : '') + ' 局</span>');
+  if (f.score) c.push('<span class="chip gold">打掉最终首领能得 <b>' + esc(f.score) + '</b> 分</span>');      // 一行放不下时后面的截掉：分数排在前面
   if (f.area) c.push('<span class="chip">区域 <b>' + esc(f.area) + '</b></span>');
   if (f.wins || f.losses) c.push('<span class="chip">战斗 赢 <b>' + (f.wins || 0) + '</b> · 输 <b>' + (f.losses || 0) + '</b></span>');
   if (f.restarts) c.push('<span class="chip">重开 <b>' + esc(f.restarts) + '</b> 次</span>');
   if (f.recovers) c.push('<span class="chip">走回迷宫 <b>' + esc(f.recovers) + '</b> 次</span>');
   if (f.hand) c.push('<span class="chip gold"><b>有个画面认不出来：请到模拟器里手动点过去</b></span>');
-  if (f.score) c.push('<span class="chip gold">打掉最终首领能得 <b>' + esc(f.score) + '</b> 分</span>');
   $('chips').innerHTML = c.join(''); $('chips').className = c.length ? 'on' : '';
+}
+// 跑起来以后小标签和「模拟」那一行用同一个位置（2026-12-27）：模拟程序那边要你注意的时候照旧显示「模拟」那一行
+function chipRow(){
+  const b = simBrief || {}, chips = $('chips');
+  const simNeeds = !b.state || b.state !== '在' || !!b.job || !!b.low || !!b.newer || !!b.missing;
+  const on = running && chips.className === 'on' && !simNeeds;
+  document.body.classList.toggle('chiprow', on);
+  chips.title = on ? [...chips.querySelectorAll('.chip')].map(x => x.textContent).join('　') + '\n' + $('simtxt').textContent : '';
+  const right = chips.getBoundingClientRect().right;                 // 一行放不下、只露出半截的小标签不显示（悬停能看到全部）
+  for (const x of chips.querySelectorAll('.chip')) x.style.visibility = on && x.getBoundingClientRect().right > right + 0.5 ? 'hidden' : '';
 }
 
 // ---- 统计 ----
@@ -467,9 +477,10 @@ function drawSimLine(b){
   else if (b.state === '没接模拟' && !b.job) t = '没接模拟：' + (b.reason || b.text) + (act === 'restart' ? '——点这里重新启动' : '');
   else t = '模拟：' + b.text;
   if (b.newer && !b.missing && b.job !== 'sync') t += '（有新版 ' + b.latest + (b.auto === 'on' ? '，会自动同步' : act === 'sync' ? '，点这里同步' : '') + '）';
+  if (b.low) t += '（' + b.low + '）';          // 缓存所在的盘快满了（2026-12-27）：详细的在悬停说明里
   $('simtxt').textContent = t;
   const si = (menu && menu.sim) || {};
-  $('simline').title = (b.reason ? b.reason + '\n' : '') + '战斗模拟由 PCRCalculator 提供' +
+  $('simline').title = (b.reason ? b.reason + '\n' : '') + (b.disk ? b.disk + '\n' : '') + '战斗模拟由 PCRCalculator 提供' +
     (si.source ? '（' + si.source + '，许可证 ' + si.license_name + '）' : '') + '。新龙娘pcr 只通过它的接口调用，不改它的程序。';
   $('cn').textContent = b.cn ? '当前版本：国服 ' + b.cn : '';
   $('simsum').textContent = b.newer ? '有新版' : '';
@@ -626,6 +637,7 @@ async function poll(){
   drawAsk(s);
   drawChips(s.facts || {});
   drawSimLine(s.sim);
+  chipRow();
   if (s.restart){ restartNow(); return; }
   if (!!s.first !== firstRun){ firstRun = !!s.first; drawFirst(); }
   if ($('simcard').open && s.sim && (s.sim.job || s.sim.state !== (simInfo || {}).state)) loadSim();

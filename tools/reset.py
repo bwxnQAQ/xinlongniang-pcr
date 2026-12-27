@@ -31,6 +31,7 @@ ACCOUNTS = "account*.json"      # data/ 下：每个练度的账号数据（acco
 # 运行环境那个文件夹里要清的
 IN_RT = (("gui_prefs.json", "界面记住的选择"), ("tmp", "临时文件"), ("sim_cache.sqlite", "模拟结果的缓存"))
 SETTINGS = "config/settings.json"
+CACHE_GENS = "sim_cache.*.sqlite"
 
 
 def runtime_dir() -> Path:
@@ -80,6 +81,10 @@ def plan(root: Path, rt: Path) -> list[tuple[Path, str, int, int]]:
             n, size = measure(p)
             if p.is_file() or n or any(p.iterdir()):
                 out.append((p, what, n, size))
+    # 模拟结果的缓存 2026-12-27 起一代一代存（sim_cache.1.sqlite、sim_cache.2.sqlite……），也一起清
+    for p in sorted(rt.glob(CACHE_GENS)) if rt.is_dir() else []:
+        if p.is_file() and not p.is_symlink():
+            out.append((p, "模拟结果的缓存", 1, p.stat().st_size))
     return out
 
 

@@ -114,6 +114,12 @@ def _outside_only(ctx: Ctx, seen: Seen) -> None:
 # ---------------------------------------------------------------- 公会选择
 def on_guild_select(ctx: Ctx, seen: Seen) -> None:
     s, r, t = ctx.state, ctx.r, ctx.state.tmp
+    if s.stage < DEPARTED:
+        # 还没点「出发」游戏就停在公会选择页上（上次停在这一页、或者玩家自己点到了这里）：以前直接停下（2026-12-10 排查包 082322），
+        # 现在先点左上角的返回回到迷宫首页，再照常点「出发」（2026-12-27 用户定，「攒着」第 9 条）。这一页上还没有进行中的一局，返回只是退回首页。
+        # 点了没反应：照所有页面的老规矩，原地 3 步画面不变就停下说明
+        tap_key(ctx, seen, "guild_select.back", "左上角的返回（还没点「出发」就到了这一页：先回迷宫首页，再照常出发）")
+        return
     if s.rejoin and s.stage >= INSIDE:
         raise Halt("回到迷宫以后点「出发」到了公会选择页，说明原来那一局已经不在了，停下")
     if ctx.services.get("pass_block"):           # 没有进行中的一局，通行证又不够开新的
@@ -370,7 +376,7 @@ PAGES = {
     "lab_home": Page(on_lab_home),
     "home": Page(on_home),
     "adventure": Page(on_adventure),
-    "guild_select": Page(on_guild_select, stage=DEPARTED),
+    "guild_select": Page(on_guild_select),            # 还没出发时也认（先返回迷宫首页，见 on_guild_select）
     "dlg_guild_confirm": Page(on_guild_confirm, stage=DEPARTED),
     "dlg_depart_reward": Page(on_depart_reward, stage=CONFIRMED),
     "dlg_relic_effect": Page(on_relic_effect, stage=CONFIRMED),

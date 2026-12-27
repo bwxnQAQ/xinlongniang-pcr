@@ -56,7 +56,7 @@ def could_be_relic_name(text: str) -> bool:
     t = re.sub(r"\s+", "", text or "")
     return len(_CJK.findall(t)) >= 2 and not _NOT_IN_NAMES.search(t)
 EVENT_KEYS = ["ev_arena", "ev_lost", "ev_box", "ev_tablet", "ev_guild_office", "ev_venue", "ev_picnic", "ev_picnic2", "ev_slot2",
-              "ev_janken", "ev_slot"]
+              "ev_janken", "ev_slot", "ev_fishing"]
 OFFICE_SIDES = ((190, 380, 60, 180), (190, 750, 60, 180))        # 公会管理协会：左右两边写职能的那一块（y、x、高、宽）
 OFFICE_ROLES = {"tank": "role_tank", "heal": "role_heal", "debuff": "role_debuff", "jam": "role_jam", "support": "role_support",
                 "buff": "role_buff", "attack": "role_attack", "break": "role_break"}

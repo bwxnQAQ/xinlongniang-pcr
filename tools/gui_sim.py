@@ -19,6 +19,7 @@ from typing import Any, Callable
 from longniang_pcr import config, paths
 from longniang_pcr.account import profiles
 from longniang_pcr.account.store import Account
+from longniang_pcr.sim import cache as CA
 from longniang_pcr.sim import install
 from longniang_pcr import sizes as SZ
 from longniang_pcr.sim.server import find_exe
@@ -49,6 +50,8 @@ class SimKeeper:
         self.last_error = ""
         self._stop_warm = threading.Event()
         self._closing = threading.Event()
+        self._disk: dict[str, Any] = {}            # 模拟结果缓存多大、那个盘还剩多少（一分钟看一次，见 disk）
+        self._disk_at = 0.0
 
     def note(self, text: str) -> None:
         """说给界面听，同时记进 logs/模拟安装.log。"""
@@ -170,6 +173,8 @@ class SimKeeper:
                     self.note(f"  热身：{sim.warm_report.text()}")
                 if sim.warm_failed:
                     self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}），真用到时模拟程序会再下。")
+            if sim.cache.error:                    # 模拟结果存不进缓存（盘满了之类）：热身照样做完，说一句为什么、怎么办
+                self.note("  ! " + sim.cache.error)
         except SimDown as e:                       # 模拟程序退出了、资源连着下不成、很久没动静：原因写在界面「模拟」那一行
             self.warm_error = str(e)
             self.last_error = f"热身没做完：{e}"
@@ -451,11 +456,27 @@ class SimKeeper:
         if st is not None and st.newest_cn and self.state == READY:     # 国服最新数据它读不了、退回了旧的（悬停「模拟」那一行看得到）
             note = (f"国服最新数据（{cn_time_text(st.newest_cn)}）PCRCalculator 现在还读不了（它的反哈希表里没有这一版），"
                     f"先用 {cn_time_text(st.cn_version)} 的数据；等 PCRCalculator 出新版，同步以后就会用上新数据。")
+        dk = self.disk()
+        cap = sim.cache.cap if sim is not None else CA.CAP
+        disk = CA.disk_text(dk, cap) if dk else ""
+        low = f"{dk.get('drive', '')}只剩 {SZ.human(dk['free'])}" if dk.get("low") and dk.get("free") is not None else ""
         return {"state": self.state, "text": text, "reason": self.reason or note, "job": self.job, "missing": self.missing, "auto": self.auto,
+                "disk": disk, "low": low,
                 "blocked": self.blocked(), "waited": round(self.waited), "warm": list(self.warm),
                 "checked": bool(self.update), "have": self.update.get("have", ""),
                 "cn": cn_time_text(st.cn_version) if st is not None and st.cn_version else "",
                 "newer": bool(self.update.get("newer")), "latest": self.update.get("latest", "")}
+
+    def disk(self) -> dict[str, Any]:
+        """模拟结果缓存多大、那个盘还剩多少（2026-12-27，「攒着」第 13 条）。界面一秒刷新好几次，这里一分钟才真去看一次。"""
+        now = time.time()
+        if now - self._disk_at >= 60.0 or not self._disk:
+            self._disk_at = now
+            try:
+                self._disk = CA.disk_report(paths.runtime_dir() / "sim_cache.sqlite")
+            except Exception:  # noqa: BLE001 —— 看不了就不显示
+                self._disk = {}
+        return self._disk
 
     def warm_text(self, sim: Simulator) -> str:
         """「模拟」那一行热身那半句。热身记录是共用的：界面这边没热完（比如超时了），点开始以后跑迷宫的程序会自己热，

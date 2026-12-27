@@ -26,7 +26,7 @@ from longniang_pcr.account.store import Account
 from longniang_pcr.sim import install
 from longniang_pcr.sim import request as R
 from longniang_pcr.sim import skip as SK
-from longniang_pcr.sim.cache import ResultCache
+from longniang_pcr.sim.cache import CAP as CACHE_CAP, ResultCache
 from longniang_pcr.sim.gamedata import KIND_CN, MODE_CHANGE, SUMMON, GameData, read_db
 from longniang_pcr.sim.netwatch import QUIET_LIMIT, NetWatch, explain_stall
 from longniang_pcr.sim.server import Server, ServerInfo, find_exe, memory_mb, open_local, port_in_use, read_log
@@ -275,7 +275,10 @@ class Simulator:
         self._server_log = server_log
         self.status = SimStatus()
         self.server: Server | None = None
-        self.cache = ResultCache(cache_path or paths.runtime_dir() / "sim_cache.sqlite")
+        cap_mb = self.cfg.get("cache_mb")                # 模拟结果缓存一共最多多大（MB）；没写就是 2 GB（cache.CAP）
+        self.cache = ResultCache(cache_path or paths.runtime_dir() / "sim_cache.sqlite",
+                                 cap=int(float(cap_mb) * 1024 * 1024) if cap_mb else CACHE_CAP)
+        self._cache_said: set[str] = set()            # 缓存出的错说过哪几种（同一种只说一次）
         self.gamedata: GameData | None = None
         self._lock = threading.Lock()
         self._dl = {"fail_at": 0.0, "said": 0.0}      # 一局里面现下资源：从什么时候起一直下不成（0 = 没有）、上一句进度什么时候说的（几批共用）
@@ -633,6 +636,7 @@ class Simulator:
                 missing.append(i)
         if missing and use_cache:
             found = self.cache.get_many([keys[i] for i in missing])
+            self._cache_news()
             for i in missing:
                 if keys[i] in found:
                     self._remember(keys[i], found[keys[i]])
@@ -675,8 +679,20 @@ class Simulator:
                 with self._lock:
                     self._stuck_keys.update(keys[i] for i in hung)
             if fresh:
-                self.cache.put_many(fresh)
+                self.cache.put_many(fresh)                  # 存不进去（盘满了之类）不再报错：缓存记下原因，这里说一句，接着跑
+                self._cache_news()
         return out
+
+    def _cache_news(self) -> None:
+        """缓存出了错（盘满了、文件坏了）：往运行记录里说一句，同一种只说一次
+        （按哪一种认，不按那句话认：话里有「还剩多少 MB」，盘满时一直在小幅变，按话认会每存一批刷一句）。"""
+        err, kind = self.cache.error, self.cache.error_kind
+        if err and kind not in self._cache_said:
+            self._cache_said.add(kind)
+            self._say("! " + err)
+            ev = getattr(self.log, "event", None)
+            if callable(ev):
+                ev("cache_error", error=err)
 
     def _slow_watch(self, limit: float, n: int) -> Callable[[float], None]:
         """一局里面的模拟请求边等边看。回答得快（一秒以内）就什么也不做；等久了才看模拟程序自己的日志：

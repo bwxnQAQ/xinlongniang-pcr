@@ -240,3 +240,18 @@ details.adv>summary small{color:var(--ink2);font-weight:normal}
 #dlgmsg #dlginp { display: block; box-sizing: border-box; width: 100%; margin-top: 8px; padding: 4px 8px; border: 1px solid #b8c4dc; border-radius: 7px; font-size: 13px; }
 .dlglist { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .dlglist button { text-align: left; padding: 6px 10px !important; font-size: 12.5px !important; white-space: normal; }
+
+/* ---- 2026-12-27（「攒着」第 18 条）：窗口固定大小，里面不出滚动条 ----
+   - 最上面那一行（「正在运行：黎明界迷宫（4 分 55 秒）」加「停止」「输出」）高度固定，字放不下就截断，不把按钮挤出去；
+   - 整个窗口不出左右、上下滚动条（内容多了只在左边那一栏里滚）；
+   - 跑起来以后，进度那排小标签和「模拟」那一行用同一个位置（一行、高度一样）：所有下拉栏收起时和没跑的时候一样高，不出滚动条。
+     模拟程序那边要你注意的（没接上、在下载/热身、有新版、盘快满了）照旧显示「模拟」那一行；小标签一行放不下的截掉，悬停能看到全部。 */
+html,body{overflow:hidden}
+header,#status,#simline,#chips,#ask,#foot{flex:none}
+#status{overflow:hidden}
+#what{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#simline{height:16px;line-height:16px}
+#chips.on{height:16px;margin:6px 6px 0;flex-wrap:nowrap;overflow:hidden;align-items:center}
+#chips .chip{flex:none;white-space:nowrap;line-height:14px;padding:0 6px}
+body:not(.chiprow) #chips.on{display:none}
+body.chiprow #simline{display:none}

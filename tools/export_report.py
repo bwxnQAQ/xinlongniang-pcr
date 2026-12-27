@@ -122,6 +122,13 @@ def env_info(root: Path) -> dict[str, Any]:
         info["sim"]["files"] = install.describe()         # 装好的记录和 versions 里每一份现在什么样（模拟程序「没了」时看少的是哪样）
     except Exception:  # noqa: BLE001
         pass
+    try:                                             # 模拟结果缓存多大、缓存和项目所在的盘还剩多少（2026-12-27：有玩家 C 盘被缓存吃掉几十 G、盘满了开不了局）
+        from longniang_pcr.sim import cache as CA
+
+        info["cache"] = CA.disk_report(paths.runtime_dir() / "sim_cache.sqlite")
+        info["project_disk"] = {"drive": CA.drive_name(root), "free": CA.free_bytes(root)}
+    except Exception:  # noqa: BLE001
+        pass
     try:                                             # 代码有没有被动过：记最新改动的那个文件和时间
         files = [p for d in ("longniang_pcr", "tools") for p in (root / d).rglob("*.py") if "dev" not in p.parts]
         newest = max(files, key=lambda p: p.stat().st_mtime)

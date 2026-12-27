@@ -17,7 +17,9 @@ from longniang_pcr.maze.loop import Ctx, Page
 BUTTON_WAITS = 6            # 页面刚出来时「选择」按钮还在飞进来：最多等这么多轮
 CARD_WAITS = 4              # 卡片、图标还没到位：最多等这么多轮
 SETTLE_PX = 3.0             # 三个「选择」按钮上下差这么多以内（1280×720 的像素）算卡片停稳了
-SETTLE_WAITS = 8            # 卡片还没停稳（或者按钮还不到三个）：最多等这么多轮，每轮 0.25 秒；等够了照现在的读
+SETTLE_WAITS = 8            # 卡片还没停稳（或者按钮还不到三个）：最多等这么多轮，每轮 0.25 秒；等够了照现在的读（每个三选一页面重新数）
+COLUMNS = (271.0, 641.0, 1011.0)    # 三选一三个「选择」按钮中心的 x（1280×720；2026-12-08、12-15 的截图上量的，间距 370 = 选项的间距）
+COLUMN_TOL = 60.0                   # 按钮中心离那一列这么近以内算那一列
 
 
 def _buttons(ctx: Ctx, seen: Seen, what: str) -> list | None:
@@ -53,6 +55,39 @@ def _settled(ctx: Ctx, btns: list) -> bool:
     return False
 
 
+def _choose_box(btns: list, index: int) -> tuple[int, Any, str]:
+    """判断模块选的第 index 张卡，点哪个「选择」：(第几张, 框, 说明)。
+
+    2026-12-27（「攒着」第 15 条）：按钮按位置对上是第几列。以前按认出来的顺序数，有闪光扫过的那个按钮这一眼认不出来，
+    少一个就数错——12-15 判断模块选第 3 件（★2），点成了第 2 件；12-08 中间那个没认出来时，选第 2 个会点到第 3 个。
+    那一列的按钮没认出来：照同一行别的按钮的高度、这一列的位置点，说明里写一句。按钮对不上这三列（不是平常的三选一、或者自测里假的按钮）照老办法数。"""
+    try:
+        cols: list[Any] = [None] * len(COLUMNS)
+        for b in btns:
+            cx = float(b[0]) + float(b[2]) / 2
+            i = min(range(len(COLUMNS)), key=lambda k: abs(COLUMNS[k] - cx))
+            if abs(COLUMNS[i] - cx) > COLUMN_TOL:
+                raise ValueError("按钮不在三列上")
+            if cols[i] is None:
+                cols[i] = b
+        ref = next(b for b in cols if b is not None)
+    except (TypeError, ValueError, IndexError, StopIteration):
+        pick = min(index, len(btns) - 1)
+        return pick, btns[pick], ""
+    pick = max(0, min(int(index), len(COLUMNS) - 1))
+    if cols[pick] is not None:
+        return pick, cols[pick], ""
+    w, h = float(ref[2]), float(ref[3])
+    box = (COLUMNS[pick] - w / 2, float(ref[1]), w, h)
+    return pick, box, f"第 {pick + 1} 个的「选择」按钮这一眼没认出来（可能正好有闪光扫过），照第 {pick + 1} 列的位置点"
+
+
+def _say_column(ctx: Ctx, kind: str, pick: int, note: str, found: int) -> None:
+    if note:
+        ctx.log.say(f"      {note}。")
+        ctx.log.event("choose_by_column", 种类=kind, 选=pick, 认出=found)
+
+
 def _not_ready(ctx: Ctx) -> bool:
     """候选一个都没读出来：可能卡片还在飞进来。等一下再看（返回 True）；等够了就照现在读到的来。"""
     t = ctx.state.tmp
@@ -84,16 +119,15 @@ def _after(ctx: Ctx, kind: str, options: list[Any], pick: int, res: str) -> bool
     """点完「选择」以后：点成了返回 True（调用的地方接着记账）。
     页面一直没走（"stuck"）：先不记账（以前点完就记进名单，第二次判断时把没选上的人当成已经有了），记下选的第几个，下一眼照它再点。"""
     t = ctx.state.tmp
+    t.settle_tries = 0                               # 「等卡片停稳」每个三选一页面重新数（V1.10 写的是换页就清，以前漏了：一局里用完 8 轮就不再等）
     if res == "stuck":
         t.stuck_pick = (kind, _key(options), pick)
         ctx.log.say(f"      这一下没点成（补发抬手以后页面还在）：先不记账，下一眼还点第 {pick + 1} 个，不重新判断。")
         ctx.log.event("choice_stuck", 种类=kind, 选=pick)
         return False
     t.stuck_pick = None
-    if res == "changed":
-        return False
     t.choice_tries = 0
-    return True
+    return res != "changed"
 
 
 def _record(ctx: Ctx, kind: str, options: list[Any], pick: int, ch: Any) -> None:
@@ -112,12 +146,13 @@ def on_recruit(ctx: Ctx, seen: Seen) -> None:
         return
     cands = [seat.unit for seat in seats]
     ch = _again(ctx, "选人", cands) or ctx.judge.pick_unit(s, cands)
-    pick = min(ch.index, len(btns) - 1)
+    pick, box, note = _choose_box(btns, ch.index)
     show = "、".join(ctx.eyes.names.name(u) if u is not None else "（没认出来）" for u in cands)
     who = ctx.eyes.names.name(cands[pick]) if pick < len(cands) and cands[pick] is not None else "没认出来的那个"
     ctx.log.say(f"      招募三选一：{show}。{ch.by}选第 {pick + 1} 个（{who}）。{ch.reason}")
     _record(ctx, "选人", cands, pick, ch)
-    res = tap_wait(ctx, seen, btns[pick], f"选择第 {pick + 1} 个（{who}）", think=True)
+    _say_column(ctx, "选人", pick, note, len(btns))
+    res = tap_wait(ctx, seen, box, f"选择第 {pick + 1} 个（{who}）", think=True)
     if _after(ctx, "选人", cands, pick, res) and pick < len(cands) and cands[pick] is not None:
         s.join(cands[pick])                      # 点成了才记进名单（认得出来的）；认不出来的等「角色加入」对话框再认一次
 
@@ -131,14 +166,15 @@ def on_item(ctx: Ctx, seen: Seen) -> None:
     marks = ctx.eyes.marks(seen.img)
     if any(m is not None for m in marks):
         ch = _again(ctx, "印记", marks) or ctx.judge.pick_mark(s, marks)
-        pick = min(ch.index, len(btns) - 1)
+        pick, box, note = _choose_box(btns, ch.index)
         what = marks[pick] if pick < len(marks) and marks[pick] else "没认出来的那个"
         ctx.log.say(f"      印记三选一：{'、'.join(m or '（没认出来）' for m in marks)}。{ch.by}选第 {pick + 1} 个（{what}）。{ch.reason}")
         chosen = (ch.ranking[0] if ch.ranking else {}).get("选谁") if ch.by == "判断模块" else None
         if chosen:
             ctx.log.say(f"      这个印记要自己选人的话，判断模块说选：{chosen}。")
         _record(ctx, "印记", marks, pick, ch)
-        _after(ctx, "印记", marks, pick, tap_wait(ctx, seen, btns[pick], f"选择第 {pick + 1} 个（{what}）", think=True))
+        _say_column(ctx, "印记", pick, note, len(btns))
+        _after(ctx, "印记", marks, pick, tap_wait(ctx, seen, box, f"选择第 {pick + 1} 个（{what}）", think=True))
         return
     relics = ctx.eyes.relics(seen.img)
     if all(r is None for r in relics) and _not_ready(ctx):
@@ -155,12 +191,13 @@ def on_item(ctx: Ctx, seen: Seen) -> None:
         ch = ctx.judge.pick_relic(s, relics, stars=getattr(ctx.eyes, "relic_stars", None), high_star=True)
     else:
         ch = ctx.judge.pick_relic(s, relics)
-    pick = min(ch.index, len(btns) - 1)
+    pick, box, note = _choose_box(btns, ch.index)
     show = "、".join(relic_text(ctx, r) for r in relics)
     what = relic_text(ctx, relics[pick]) if pick < len(relics) else "？"
     ctx.log.say(f"      遗物三选一：{show}。{ch.by}选第 {pick + 1} 个（{what}）。{ch.reason}")
     _record(ctx, "选遗物", relics, pick, ch)
-    res = tap_wait(ctx, seen, btns[pick], f"选择第 {pick + 1} 个（{what}）", think=True)
+    _say_column(ctx, "选遗物", pick, note, len(btns))
+    res = tap_wait(ctx, seen, box, f"选择第 {pick + 1} 个（{what}）", think=True)
     if _after(ctx, "选遗物", relics, pick, res) and pick < len(relics) and relics[pick] is not None:
         s.gain_relic(relics[pick])               # 点成了当场记下；连系列都没认出来的记不了，之后地图上的遗物数会对不上、照少一件算
 

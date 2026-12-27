@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -63,30 +64,101 @@ def mark_of(name: str) -> str:
 
 
 class GuildBook:
+    """各公会的成绩（data/learned/guilds.json）。
+
+    2026-12-27（「攒着」第 11 条剩下的一半）：以前是直接覆盖写，写到一半程序被关掉、断电，文件就坏了，下次读不出来当没有记录，
+    再一存就拿空的盖掉（统计几乎清零）。现在：
+    - 先写到 guilds.json.tmp（写完落盘），再整个换过去：写到一半断了，原来的文件还是好的；
+    - 读出来不是正常的内容（坏了）：把坏文件改名另存（guilds.坏了-年月日-时分秒.json）再从头记，以后存的时候不会把它盖掉；
+    - 文件在、但这次没读成（被别的程序占着之类）：不当没有记录。存的时候先再读一次，把这次新记的接在后面；还读不成就先不存，
+      绝不拿空的盖掉原来的。"""
+
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else None
         self.runs: dict[str, list[dict[str, Any]]] = {}
+        self.unread = False                            # 文件在、但没读成（见上）
+        self.moved: Path | None = None                 # 坏文件另存到了哪
+        self._new: list[tuple[str, dict[str, Any]]] = []   # 这次新记的局（没读成时存之前要接到原来的后面）
         if self.path is not None and self.path.exists():
             try:
-                d = json.loads(self.path.read_text(encoding="utf-8"))
-                self.runs = {str(g): [r for r in rs if isinstance(r, dict)] for g, rs in (d.get("runs") or {}).items() if isinstance(rs, list)}
-            except (OSError, ValueError, AttributeError):   # 文件坏了：当没有成绩，从头攒
-                self.runs = {}
+                got = self._read()
+            except ValueError:
+                self._set_aside()
+                got = {}
+            if got is None:
+                self.unread = True
+            else:
+                self.runs = got
+
+    def _read(self) -> dict[str, list[dict[str, Any]]] | None:
+        """读文件：读不成（被占着之类，隔一会儿试 3 次）返回 None；读出来不是正常的内容抛 ValueError。"""
+        assert self.path is not None
+        for i in range(3):
+            try:
+                text = self.path.read_text(encoding="utf-8")
+                break
+            except FileNotFoundError:
+                return {}
+            except OSError:
+                if i == 2:
+                    return None
+                time.sleep(0.2)
+        d = json.loads(text)
+        runs = d.get("runs") if isinstance(d, dict) else None
+        if not isinstance(runs, dict):
+            raise ValueError("不是各公会成绩的格式")
+        return {str(g): [r for r in rs if isinstance(r, dict)] for g, rs in runs.items() if isinstance(rs, list)}
+
+    def _set_aside(self) -> None:
+        """文件坏了：改名另存一份再从头记（空文件里没有东西，不用留，留在原处等下次存的时候换掉）。"""
+        assert self.path is not None
+        try:
+            if self.path.stat().st_size > 0:
+                dst = self.path.with_name(f"{self.path.stem}.坏了-{time.strftime('%Y%m%d-%H%M%S')}{self.path.suffix}")
+                os.replace(self.path, dst)
+                self.moved = dst
+        except OSError:
+            pass
 
     def record(self, guild: str, score: int | None, minutes: float | None = None, result: str = "") -> None:
         """记一局。result："final" 走到最终首领跟前（撤退）/ "cleared" 打通 / 其他（没走完的不算进平均分）。"""
         if not guild:
             return
         rs = self.runs.setdefault(guild, [])
-        rs.append({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "score": int(score) if score else None,
-                   "minutes": round(float(minutes), 1) if minutes else None, "result": result})
+        r = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "score": int(score) if score else None,
+             "minutes": round(float(minutes), 1) if minutes else None, "result": result}
+        rs.append(r)
+        self._new.append((guild, r))
 
     def save(self) -> None:
         if self.path is None:
             return
+        if self.unread:                                # 一开始没读成：再读一次，把这次新记的接到后面；还读不成就先不存
+            try:
+                got = self._read()
+            except ValueError:
+                self._set_aside()
+                got = {}
+            if got is None:
+                return
+            for g, r in self._new:
+                got.setdefault(g, []).append(r)
+            self.runs, self.unread = got, False
+        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps({"runs": self.runs}, ensure_ascii=False, indent=1), encoding="utf-8")
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"runs": self.runs}, ensure_ascii=False, indent=1))
+                f.flush()
+                os.fsync(f.fileno())
+            for i in range(3):                         # 换的那一下正好有人在读（Windows 上会被拒）：隔一会儿再试
+                try:
+                    os.replace(tmp, self.path)
+                    break
+                except OSError:
+                    if i == 2:
+                        raise
+                    time.sleep(0.2)
         except OSError:
             pass
 

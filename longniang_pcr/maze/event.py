@@ -18,9 +18,9 @@ from longniang_pcr.maze.loop import Ctx, Page
 
 EVENT_NAMES = {"arena": "斗技场", "lost": "迷路", "box": "箱子", "tablet": "石板", "guild_office": "公会管理协会",
                "venue": "活动会场出现了魔物（纯）", "picnic": "郊游做料理", "picnic2": "郊游做料理（做好了）",
-               "slot2": "再较量一次", "slot": "老虎机（要挑战吗）", "janken": "石头剪刀布"}
+               "slot2": "再较量一次", "slot": "老虎机（要挑战吗）", "janken": "石头剪刀布", "fishing": "钓鱼地点"}
 EVENT_OPTIONS = {"arena": 2, "lost": 2, "box": 2, "tablet": 3, "guild_office": 2, "venue": 2, "picnic": 1, "picnic2": 2, "slot2": 2,
-                 "janken": 3, "slot": 1}
+                 "janken": 3, "slot": 1, "fishing": 1}
 BUTTON_WAITS = 6
 
 
@@ -66,7 +66,13 @@ def on_event(ctx: Ctx, seen: Seen) -> None:
         return
     name = EVENT_NAMES.get(ev, ev)
     if len(btns) != EVENT_OPTIONS.get(ev, len(btns)):
-        halt(ctx, seen, "event_options", f"事件「{name}」应该有 {EVENT_OPTIONS[ev]} 个选项，画面上找到 {len(btns)} 个，停下")
+        # 按钮个数对不上：可能正好有闪光扫过、那个按钮这一眼没认出来，先等几轮再看（2026-12-27，「攒着」第 15 条；以前一对不上就停）
+        t.choice_tries += 1
+        if t.choice_tries <= BUTTON_WAITS:
+            ctx.keep_going()
+            ctx.r.pause(0.5)
+            return
+        halt(ctx, seen, "event_options", f"事件「{name}」应该有 {EVENT_OPTIONS[ev]} 个选项，画面上找到 {len(btns)} 个（等了几轮也一样），停下")
     if ev == "guild_office":
         roles = ctx.eyes.office_roles(seen.img)
         if any(r is None for r in roles):
@@ -87,8 +93,8 @@ def on_event(ctx: Ctx, seen: Seen) -> None:
     ctx.log.say(f"      事件「{name}」：{why}")
     ctx.log.event("choice", **events.choice(种类="事件", 层=s.area, 候选=[ev, *roles], 选=pick, 谁定的=ch.by, 模拟=ch.sims, 理由=ch.reason,
                                             耗时=ch.seconds))
-    if tap_wait(ctx, seen, btns[pick], f"事件「{name}」：选第 {pick + 1} 项", think=True) != "changed":
-        t.choice_tries = 0
+    tap_wait(ctx, seen, btns[pick], f"事件「{name}」：选第 {pick + 1} 项", think=True)
+    t.choice_tries = 0                           # 每个事件页面重新数
 
 
 def on_scene(ctx: Ctx, seen: Seen) -> None:

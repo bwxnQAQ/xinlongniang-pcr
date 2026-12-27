@@ -90,6 +90,7 @@ class Judge:
         self.priors: Priors | None = None
         self.units: dict[int, str] = {}
         self.skip: frozenset[int] = frozenset()        # PCRCalculator 模拟不了的人（训练更新试打过；sim/skip.py）：不认、不算、不用
+        self.no_build: dict[int, str] = {}             # 账号里没有、黎明界 NPC 表里也没有的人（拼不出练度）：一样不认、不算、不用（见 _usable）
         self.relics: dict[int, dict[str, Any]] = {}
         self.hello: dict[str, Any] = {}
         self.evs: dict[tuple, Evaluator] = {}
@@ -110,7 +111,12 @@ class Judge:
             raise JudgeDown(f"没接模拟（{self.sim.status.reason}），也还没有训练数据：编队只问判断模块，这一项做不了")
         self.gd = self.sim.gamedata
         self.skip = frozenset(SK.load(self.root))
-        self.units = {u.id: u.name for u in self.gd.units.values() if (u.playable or u.id in self.gd.npc) and u.id not in self.skip}
+        # 2026-12-27：招募三选一里来了美空（圣诞节）（136301），账号里没有，工具用的游戏资料里黎明界 NPC 表也没有她（资料比游戏旧），
+        # 判断模块一算她就在 request.unit_build 报 KeyError，整个运行停了。这种人和模拟不了的人一样：不认、不算、不用，接着跑。
+        self.no_build = {u.id: u.name for u in self.gd.units.values()
+                         if u.playable and u.id not in self.gd.npc and u.id not in self.account.units and u.id not in self.skip}
+        self.units = {u.id: u.name for u in self.gd.units.values()
+                      if (u.playable or u.id in self.gd.npc) and u.id not in self.skip and u.id not in self.no_build}
         self.relics = {r.id: {"名字": r.name, "系列": self.gd.marks.get(r.mark, ""), "标记": r.mark_count, "星": relic_star(r)}
                        for r in self.gd.relics.values()}
         if self.priors is None:
@@ -179,17 +185,23 @@ class Judge:
     def situation(self, s: Any, roster: Iterable[int] | None = None) -> Situation:
         relics = [r for r in s.relics if isinstance(r, int)]
         coins = s.hud.coins if getattr(s.hud, "coins", None) is not None else self.start_coins
-        lent = getattr(s, "borrowed", None) or ()
-        if self.skip:                                   # 模拟不了的人：名单里不算他（拼请求时也不带他，免得整批请求出错、卡住）
-            lent = [u for u in lent if u not in self.skip]
-            roster = [u for u in (s.roster if roster is None else roster) if u not in self.skip]
+        # 模拟不了的人、拼不出练度的人：名单里不算他（拼请求时也不带他，免得整批请求出错、卡住）
+        lent = [u for u in (getattr(s, "borrowed", None) or ()) if self._usable(u)]
+        roster = [u for u in (s.roster if roster is None else roster) if self._usable(u)]
         if self.priors is not None:
             self.priors.set_lent(lent)
-        return Situation.of(s.roster if roster is None else roster, relics, coins, self.difficulty, lent)
+        return Situation.of(roster, relics, coins, self.difficulty, lent)
+
+    def _usable(self, u: Any) -> bool:
+        """这个人能不能算进名单：模拟不了的（skip）不算；账号里没有、黎明界 NPC 表里也没有的，
+        拼不出练度（request.unit_build 会报 KeyError），也不算（头像认出来的、游戏资料里根本没有的编号也一样）。"""
+        if u in self.skip:
+            return False
+        return self.gd is None or u in self.gd.npc or u in self.account.units
 
     def _pool(self, owned: list[int], o: Any, roster: Iterable[int]) -> tuple[int, ...]:
-        """印记能给的人（去掉模拟不了的）。"""
-        return tuple(u for u in P.pool(self.gd, owned, o, roster) if u not in self.skip)
+        """印记能给的人（去掉模拟不了的、拼不出练度的）。"""
+        return tuple(u for u in P.pool(self.gd, owned, o, roster) if self._usable(u))
 
     def _quest_info(self, ids: Iterable[int]) -> dict[int, QuestInfo]:
         return {q: QuestInfo(q, self.gd.quests[q].kind == "boss", sum(e.hp for e in self.gd.quests[q].enemies)) for q in ids}
@@ -586,18 +598,24 @@ class Judge:
         t0 = time.time()
         valid = [(i, u) for i, u in enumerate(candidates) if isinstance(u, int) and u in self.units and u not in s.roster]
         labels = [self.units.get(u, "没认出来的那个") if isinstance(u, int) else "没认出来的那个" for u in candidates]
+        new = [self.no_build[u] for u in candidates if isinstance(u, int) and u in self.no_build]
+        note = (f"{'、'.join(new)}：账号里没有，游戏资料里黎明界 NPC 表也没有（多半是新角色，资料还没跟上），拼不出练度，不选、不算；"
+                if new else "")
         if not valid:
-            return Choice(0, by="默认", reason="几个人都没认出来（或者都已经在队里），选第 1 个", seconds=0.0)
+            return Choice(0, by="默认", reason=note + "几个人都没认出来（或者都已经在队里），选第 1 个", seconds=0.0)
         if len(valid) == 1:
-            return Choice(valid[0][0], reason="只认出了这一个", seconds=0.0)
+            return Choice(valid[0][0], reason=note + "只认出了这一个", seconds=0.0)
         if any(not isinstance(r, int) for r in s.relics):
-            return Choice(valid[0][0], by="默认", reason="手里的遗物有没读出编号的，没法模拟，选第一个认出来的", seconds=0.0)
+            return Choice(valid[0][0], by="默认", reason=note + "手里的遗物有没读出编号的，没法模拟，选第一个认出来的", seconds=0.0)
         budget = self._budget("选人", t0)
         with self._live():
             ctx = self._ctx(s)
             C.find_bases(ctx, budget.part(BASE_SHARE["选人"]), _stable("base", tuple(s.roster)))
             vals = C.unit_values(ctx, [u for _i, u in valid], budget)
-        return self._decide(vals, [i for i, _u in valid], labels, "招人", ctx.sims, t0)
+        ch = self._decide(vals, [i for i, _u in valid], labels, "招人", ctx.sims, t0)
+        if note:
+            ch.reason = note + ch.reason
+        return ch
 
     def _mark_like(self, s: Any, opts: list[P.MarkOption | None], labels: list[str], what: str, limit: str) -> Choice:
         t0 = time.time()
