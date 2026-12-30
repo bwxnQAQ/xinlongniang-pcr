@@ -43,9 +43,9 @@ PIN_FILE = "sim_data_pin.json"                     # 退回旧数据的记录（
 PIN_RETRY = 24 * 3600.0                            # 模拟程序换了版本马上再试；没换的话一天试一次（每试一次它要白下一份数据库、多等十几秒）
 # 它读不了的那一版，下载下来标成 invalid 留着（每试一次留一份，2026-12-15 真机一份 43 MB）：在新龙娘pcr 自己的运行目录里就清掉
 BAD_DOWNLOAD = r"prod{ver}\.db\.download-[0-9A-Za-z]+\.invalid-[0-9A-Za-z]+-[0-9A-Za-z]+\.tmp"
-# 这台电脑上一份旧的国服数据都没有（新装的、模拟程序从没开成过）时退回这一版：训练数据就是在这一版上训练的，
-# PCRCalculator 2.11.1 读得了；本机没有的话它自己去下（会多等一会儿）
-KNOWN_GOOD_CN = "202611302102"
+# 这台电脑上一份旧的国服数据都没有（新装的、模拟程序从没开成过）时退回这几版里能退的最新一版：训练数据就是在这几版上训练的，
+# PCRCalculator 2.11.1 都读得了；本机没有的话它自己去下（会多等一会儿）。新的写在前面
+KNOWN_GOOD_CN = ("202612302145", "202612301359", "202611302102")
 DEFAULT_VERSION_DATA = {"useJP": False}           # 只改「用国服数据」这一项，别的（日服角色数据版本、取最新国服数据）用模拟程序自己的默认
 MEMO_MAX = 200_000                                # 内存里记多少场结果（再多就清掉重记）
 RETRY_WAITS = (3.0, 7.0, 15.0)                    # 模拟程序一时没回答（训练里每半小时左右有一次 WinError 10060）：隔这么久重发，三次都不通才算它出问题
@@ -414,7 +414,7 @@ class Simulator:
             snaps = older([f.name for f in self._snapshot_dir.iterdir()], r"cn_(\d{12})\.json")
         except OSError:
             snaps = []
-        known = [KNOWN_GOOD_CN] if CN_VERSION.match(KNOWN_GOOD_CN or "") and KNOWN_GOOD_CN < bad else []
+        known = [v for v in KNOWN_GOOD_CN if v < bad]
         return (cached or snaps or known or [""])[0]
 
     def _drop_bad_download(self, persistent: str, bad: str) -> None:

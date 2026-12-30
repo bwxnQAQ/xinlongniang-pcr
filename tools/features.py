@@ -53,7 +53,11 @@ OTHERS: list[Feature] = [                       # 「其他」那一栏只有按
     Feature("reset", "恢复初始状态", "", "tools/reset.py", sim=False,
             confirm="恢复初始状态会删掉这台电脑上工具自己存的东西：界面记住的选择、运行记录和截图、边打边学的头像、扫描写的账号数据（所有练度）、公会成绩。\n\n"
                     "游戏、模拟器、PCRCalculator 和这个项目的代码都不动。删了就找不回来，确定吗？"),
+    # 2026-12-28 用户要的：一键卸载。页面上点了先列出要删哪几处、多大（/api/uninstall），确认以后界面退出、由另一个 Python 去删，
+    # 不当成普通功能跑（gui.Launcher.start 不收它）
+    Feature("uninstall", "卸载", "", "tools/uninstall.py", sim=False, anytime=True),
 ]
+UNINSTALL = OTHERS[-1]
 
 
 # 首次设置：没有做过的时候界面最上面出一栏「首次设置」，在那里点（照 V1.14；2026-12-02 用户定并进 V1.14 的几项检查）

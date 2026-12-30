@@ -50,7 +50,8 @@ NEXT_BOX = (1238, 344, 26, 32)           # 右边的 ▶
 FIRST_CARD = (110, 160, 230, 70)         # 列表里第一张卡的中间一块
 LOVE_BOX = (300, 518, 92, 28)            # 左下角那一栏：好感度后面的数
 LEVEL_BOX = (300, 556, 92, 28)           # 等级后面的数
-RANK_BOX = (538, 519, 44, 24)            # 红色小条「品级 38」里的数
+RANK_BOX = (424, 519, 46, 24)            # 红色小条「品级 39」里的数（2026-12-30 新客户端：小条短了，数字在 x 434～461）
+RANK_BOX_OLD = (538, 519, 44, 24)        # 以前的客户端：数字在 x 545 左右（新的那格读不出数才看这里）
 LIMITS = {"level": (1, 400), "rank": (1, 60), "love": (0, 12)}
 MAX_CHARS = 600
 UNREAD_RUN = 6                           # 连续这么多个角色都认不出来：不是个别的问题，停下
@@ -229,9 +230,10 @@ class Scan:
         w, h = self.dev.size
         sx, sy = w / NORM_W, h / NORM_H
         self.human.wait(self.human.react_delay())
-        self.human.tap((box[0] * sx, box[1] * sy, box[2] * sx, box[3] * sy), label)
+        rec = self.human.tap((box[0] * sx, box[1] * sy, box[2] * sx, box[3] * sy), label)
         self.out.taps += 1
-        self.log.event("tap", label=label, box=[round(v) for v in box])
+        held = getattr(rec, "held_ms", None)
+        self.log.event("tap", label=label, box=[round(v) for v in box], **({"held_ms": round(held, 1)} if isinstance(held, (int, float)) else {}))
 
     def _swipe(self, a: tuple[float, float], b: tuple[float, float], label: str, steady: bool = False) -> None:
         """steady：拖到头按住一会儿再抬手，画面不会被“甩”出去接着滑（要量挪了多少的那几种拖动用：特别装备列表、属性技能树）。"""
@@ -445,7 +447,8 @@ class Scan:
         out = self.out
         uid, how = identify(self.units, self.faces, base, icon["fp"], icon["role"], icon["attr"])
         self._at(uid)
-        s = Seen(uid, self.text, how, read_number(img, LEVEL_BOX, "level"), read_number(img, RANK_BOX, "rank"), read_number(img, LOVE_BOX, "love"))
+        s = Seen(uid, self.text, how, read_number(img, LEVEL_BOX, "level"),
+                 read_number(img, RANK_BOX, "rank") or read_number(img, RANK_BOX_OLD, "rank"), read_number(img, LOVE_BOX, "love"))
         t0, looks0, ocr0, shots0, shot0 = time.perf_counter(), self.pages.looks, self.pages.ocr_ms, self.shots, self.shot_ms
         old = self.cache.get(uid) if uid is not None else None
         self.ref_now = False

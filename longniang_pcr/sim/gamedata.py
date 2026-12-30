@@ -285,6 +285,7 @@ def read_db(db: Path, version: str) -> GameData:
 # ---------------------------------------------------------------- 每个角色的资料指纹（训练更新：比出「谁变了」）
 # 2026-12-14 用户同意照「训练第三版：终检报告和更新方案」做：每个角色记一个资料指纹，新旧一比分出新来的人、资料改了的人、没变的人。
 # 按部分分开记：一次大更新里全体角色都变了的那一部分（比如品级 39 补了装备），算「全体都变了」，不当成个别人改了（单人分是相对的）。
+FP_FORMAT = 2                      # 指纹的算法（2 = 还没开放的专武、六星带来的技能不算，2026-12-30）；改了算法就加一
 FP_PARTS = ("base", "skills", "ue", "six", "ex", "npc", "promo")
 FP_CN = {"base": "属性", "skills": "技能", "ue": "专武", "six": "六星", "ex": "EX 槽", "npc": "NPC 练度", "promo": "品级和装备"}
 UNIT_BATTLE_COLS = ("atk_type", "motion_type", "move_speed", "normal_atk_cast_time", "search_area_width")
@@ -293,14 +294,29 @@ FP_SKIP_COLS = frozenset({"name", "description", "icon_type", "level_up_disp", "
                           "unit_material_id", "material_id", "material_count", "material_type"})
 
 
-def _table_rows(c: sqlite3.Connection, table: str) -> list[dict]:
-    """整张表（按列名取；表不在返回空）。"""
+# 指纹要用到的表（两版数据库只比共有的列时，先看这些表各有哪些列）
+FP_TABLES = ("unit_data", "unit_rarity", "unit_skill_data", "skill_data", "skill_action", "unit_skill_data_rf", "unit_unique_equip",
+             "unit_unique_equipment", "unique_equipment_data", "unique_equip_enhance_rate", "unique_equipment_enhance_rate", "unlock_rarity_6",
+             "unit_ex_equipment_slot", "labyrinth_npc_unit_data", "labyrinth_npc_unit_enhance_data", "unit_promotion", "unit_promotion_status",
+             "promotion_bonus", "ex_unique_equipment_1")
+
+
+def _columns(c: sqlite3.Connection, table: str) -> frozenset:
+    try:
+        return frozenset(d[0] for d in c.execute(f"select * from '{table}' limit 0").description)
+    except sqlite3.Error:
+        return frozenset()
+
+
+def _table_rows(c: sqlite3.Connection, table: str, only: dict[str, frozenset] | None = None) -> list[dict]:
+    """整张表（按列名取；表不在返回空）。only：{表: 只取哪些列}。"""
     try:
         cur = c.execute(f"select * from '{table}'")
     except sqlite3.Error:
         return []
     cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
+    keep = None if only is None else only.get(table, frozenset())
+    return [{k: v for k, v in zip(cols, r) if keep is None or k in keep} for r in cur.fetchall()]
 
 
 def _canon(rows: list[dict], skip: frozenset = FP_SKIP_COLS, keep: tuple[str, ...] | None = None) -> list[str]:
@@ -316,8 +332,25 @@ def _digest(parts: list) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
 
-def unit_fingerprints(c: sqlite3.Connection) -> dict[int, dict[str, str]]:
-    """每个玩家角色的资料指纹：{角色: {部分: 摘要}}。部分见 FP_PARTS：
+def common_fingerprints(old_db: Path, new_db: Path) -> tuple[dict[int, dict[str, str]], dict[int, dict[str, str]]]:
+    """两版国服数据库都在时，只按两边共有的列各算一遍指纹：(旧, 新)。
+    2026-12-30 国服 12.6.1：技能、专武、NPC 几张表多了新的列，存着的指纹每个人都变，当成「全体一起变了」以后，真的改了的人就看不见了。"""
+    def ro(p: Path) -> sqlite3.Connection:
+        return sqlite3.connect(Path(p).resolve().as_uri() + "?mode=ro", uri=True)
+    a = ro(old_db)
+    try:
+        b = ro(new_db)
+        try:
+            only = {t: _columns(a, t) & _columns(b, t) for t in FP_TABLES}
+            return unit_fingerprints(a, only), unit_fingerprints(b, only)
+        finally:
+            b.close()
+    finally:
+        a.close()
+
+
+def unit_fingerprints(c: sqlite3.Connection, only: dict[str, frozenset] | None = None) -> dict[int, dict[str, str]]:
+    """每个玩家角色的资料指纹：{角色: {部分: 摘要}}。only 给了就只算那些列（见 common_fingerprints）。部分见 FP_PARTS：
     base 属性（unit_data 里和战斗有关的几列 + 各星级的属性和成长）、skills 技能（全部技能的数值和动作，含专武带来的技能变化、六星的技能）、
     ue 专武（专武 1、2 的属性和强化成长）、six 六星（开六星给的属性）、ex EX 槽、npc 黎明界 NPC 版的练度、promo 品级（各品级的装备和属性）。
     名字、说明、图标这些不算（只改了字不当成变了）。"""
@@ -327,22 +360,33 @@ def unit_fingerprints(c: sqlite3.Connection) -> dict[int, dict[str, str]]:
             out.setdefault(r.get(key), []).append(r)
         return out
 
-    unit_data = by(_table_rows(c, "unit_data"), "unit_id")
-    rarity = by(_table_rows(c, "unit_rarity"), "unit_id")
-    usd = by(_table_rows(c, "unit_skill_data"), "unit_id")
-    skills = {r["skill_id"]: r for r in _table_rows(c, "skill_data")}
-    actions = {r["action_id"]: r for r in _table_rows(c, "skill_action")}
-    rf = by(_table_rows(c, "unit_skill_data_rf"), "skill_id")
-    ue_map = by(_table_rows(c, "unit_unique_equip") + _table_rows(c, "unit_unique_equipment"), "unit_id")
-    ue_data = by(_table_rows(c, "unique_equipment_data"), "equipment_id")
-    ue_rate = by(_table_rows(c, "unique_equip_enhance_rate") + _table_rows(c, "unique_equipment_enhance_rate"), "equipment_id")
-    six = by(_table_rows(c, "unlock_rarity_6"), "unit_id")
-    ex = by(_table_rows(c, "unit_ex_equipment_slot"), "unit_id")
-    npc_of = by(_table_rows(c, "labyrinth_npc_unit_data"), "unit_id")
-    npc_enh = by(_table_rows(c, "labyrinth_npc_unit_enhance_data"), "enhance_id")
-    promo = by(_table_rows(c, "unit_promotion"), "unit_id")
-    promo_st = by(_table_rows(c, "unit_promotion_status"), "unit_id")
-    promo_bonus = by(_table_rows(c, "promotion_bonus"), "unit_id")
+    unit_data = by(_table_rows(c, "unit_data", only), "unit_id")
+    rarity = by(_table_rows(c, "unit_rarity", only), "unit_id")
+    usd = by(_table_rows(c, "unit_skill_data", only), "unit_id")
+    skills = {r["skill_id"]: r for r in _table_rows(c, "skill_data", only)}
+    actions = {r["action_id"]: r for r in _table_rows(c, "skill_action", only)}
+    rf = by(_table_rows(c, "unit_skill_data_rf", only), "skill_id")
+    ue_map = by(_table_rows(c, "unit_unique_equip", only) + _table_rows(c, "unit_unique_equipment", only), "unit_id")
+    ue_data = by(_table_rows(c, "unique_equipment_data", only), "equipment_id")
+    ue_rate = by(_table_rows(c, "unique_equip_enhance_rate", only) + _table_rows(c, "unique_equipment_enhance_rate", only), "equipment_id")
+    six = by(_table_rows(c, "unlock_rarity_6", only), "unit_id")
+    ex = by(_table_rows(c, "unit_ex_equipment_slot", only), "unit_id")
+    npc_of = by(_table_rows(c, "labyrinth_npc_unit_data", only), "unit_id")
+    npc_enh = by(_table_rows(c, "labyrinth_npc_unit_enhance_data", only), "enhance_id")
+    promo = by(_table_rows(c, "unit_promotion", only), "unit_id")
+    promo_st = by(_table_rows(c, "unit_promotion_status", only), "unit_id")
+    promo_bonus = by(_table_rows(c, "promotion_bonus", only), "unit_id")
+    ue_ex = by(_table_rows(c, "ex_unique_equipment_1", only), "equipment_id")          # 专武 1 特化（2026-12-30 国服还是空表）
+
+    def in_use(u: int, col: str) -> bool:
+        """技能表的这一列现在用得上吗。专武、六星开放以前，进化后的技能就先放进数据里了（2026-12-30 一次放了 35 个人的）：
+        没开放的不算，等专武、六星真的开了才算改了。"""
+        if "revolution" in col:                       # 专武 1 特化以后的技能
+            return any(r.get("equip_id") in ue_ex for r in ue_map.get(u, []))
+        m = re.fullmatch(r"(?:main|sp)_skill_evolution_(\d)", col)
+        if m:
+            return any(int(r.get("equip_slot") or 1) == int(m.group(1)) for r in ue_map.get(u, []))
+        return u in six if col == "union_burst_evolution" else True
 
     def skill_rows(sids: set) -> list:
         seen, todo, rows = set(), list(sids), []
@@ -366,13 +410,13 @@ def unit_fingerprints(c: sqlite3.Connection) -> dict[int, dict[str, str]]:
     ids = sorted(u for u in set(rarity) | set(npc_of) if isinstance(u, int) and u < 200000)
     out: dict[int, dict[str, str]] = {}
     for u in ids:
-        sids = {v for r in usd.get(u, []) for k, v in r.items() if k != "unit_id" and v}
+        sids = {v for r in usd.get(u, []) for k, v in r.items() if k != "unit_id" and v and in_use(u, k)}
         ues = sorted({r.get("equip_id") for r in ue_map.get(u, []) if r.get("equip_id")})
         npc = [_canon(npc_enh.get(r.get("enhance_id"), [])) for r in npc_of.get(u, [])]
         out[u] = {
             "base": _digest([_canon(unit_data.get(u, []), keep=UNIT_BATTLE_COLS), _canon(rarity.get(u, []))]),
             "skills": _digest(skill_rows(sids)),
-            "ue": _digest([[e, _canon(ue_data.get(e, [])), _canon(ue_rate.get(e, []))] for e in ues] +
+            "ue": _digest([[e, _canon(ue_data.get(e, [])), _canon(ue_rate.get(e, []))] + ([_canon(ue_ex[e])] if e in ue_ex else []) for e in ues] +
                           [_canon(ue_map.get(u, []))]),
             "six": _digest(_canon(six.get(u, []))),
             "ex": _digest(_canon(ex.get(u, []))),

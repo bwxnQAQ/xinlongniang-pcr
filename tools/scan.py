@@ -158,8 +158,11 @@ def run_stages(sc: scan.Scan, stages: list[str], gd, path: Path, log: RunLog, al
             res = sc.read_ex5() or {"items": [], "why": "没有游戏资料"}
             items = [x.to_dict() for x in res.get("items") or [] if x.id is not None]
             why = str(res.get("why") or "")
-            ok = bool(items) or not why                  # 读到一半停下的（已经认出几件）照样写；一件没读到又有原因的算没读成
-            if items:
+            ok = not why                                 # 读到底了才算读成；读到一半停下的，「继续扫描」再从头读这一项
+            had = load_account(path) if items and why else None
+            if had is not None and len(had.ex5) >= len(items):
+                log.say(f"  ★5 特别装备这一次没读完（读到 {len(items)} 件），账号数据里原来有 {len(had.ex5)} 件：还用原来的。")
+            elif items:                                  # 没读完、但比原来的多：先写上
                 write_ex5_fit(gd, items, log)
                 change = lambda acc: set_ex5(acc, gd, items, why)          # noqa: E731
             elif ok:
@@ -174,7 +177,7 @@ def run_stages(sc: scan.Scan, stages: list[str], gd, path: Path, log: RunLog, al
                 if ok:
                     nodes = sorted(int(n) for n in al.nodes)
                     change = lambda acc: convert.apply_alpha(acc, None, gd, nodes)      # noqa: E731
-        if ok and change is not None:
+        if change is not None:
             acc = load_account(path)
             if acc is None:
                 log.say("  还没有账号数据（先点一次「完整扫描」），这一项只报读到的，不写。")

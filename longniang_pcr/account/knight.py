@@ -109,7 +109,7 @@ def fit(gd: GameData, read: dict[str, Any] | None) -> KnightFit:
         same = sorted(m for p, m in found if p == pages)
         out.pages, out.masters, out.exact = pages, masters, True
         if masters_read is not None:
-            note = (f"公主骑士强化：大师技能点了 {masters} 个（「强化任务」上读的）；「强化详情」上的数和「属性技能满了 {pages} 页 + {masters} 个大师技能」"
+            note = (f"公主骑士强化：大师技能点了 {masters} 个（页面上写的）；「强化详情」上的数和「属性技能满了 {pages} 页 + {masters} 个大师技能」"
                     "一模一样")
         else:
             note = f"公主骑士强化：「强化详情」上的数对上了：属性技能满了 {pages} 页，大师技能点了 {masters} 个"
@@ -122,7 +122,7 @@ def fit(gd: GameData, read: dict[str, Any] | None) -> KnightFit:
         out.pages, out.masters = tree_pages, masters_read or 0
         why = "没读到「强化详情」" if not details else "「强化详情」上的数凑不上"
         out.notes.append(f"公主骑士强化：{why}，属性技能只按看得出满了的 {tree_pages} 页写，"
-                         + (f"大师技能按「强化任务」上读的 {masters_read} 个写。" if masters_read is not None else "大师技能按没有算（偏保守）。"))
+                         + (f"大师技能按页面上写的 {masters_read} 个写。" if masters_read is not None else "大师技能按没有算（偏保守）。"))
     elif details:
         out.notes.append("公主骑士强化：「强化详情」上的数凑不上，属性技能那一页也没读到，这两项沿用上一份。")
     if out.pages is not None:

@@ -81,6 +81,32 @@ def root_from_path(p: Path) -> Path | None:
     return None
 
 
+def product_version(root: Path) -> str:
+    """MuMu 自己记的版本号（<安装目录>\\configs\\install_config.json 里的 product_version，例 6.8.14.0）。读不到返回空。"""
+    try:
+        d = json.loads((Path(root) / "configs" / "install_config.json").read_text(encoding="utf-8", errors="replace"))
+        prod = d.get("product") or {}
+        return str(prod.get("product_version") or prod.get("version") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+_VM_DIR = re.compile(r"^(?P<name>.+)-(?P<android>\d+)(?:\.\d+)*-(?P<index>\d+)$")
+
+
+def stale_instances(vms: list[str], index: int, android: str) -> tuple[str, list[str]]:
+    """vms 里和正在用的实例同一个序号的文件夹：(正在用的那个, 别的)。别的就是 MuMu 升级以后留下来的旧实例。
+    例：安卓 15 的 0 号实例在用，vms 里却有 MuMuPlayer-15.0-0 和 mumu-12.0-0 两个 0 号。
+    MuMu 自己的截图接口按序号找实例，旧的那个还在时可能找错（MAA 的 issue 19299：升级后接口连不上，把旧的那个文件夹拿走就好了）。"""
+    major = (android or "").split(".")[0]
+    same = [(m.group("android") == major, m.group("name").lower().startswith("mumuplayer"), v)
+            for v in vms if (m := _VM_DIR.match(v)) and int(m.group("index")) == int(index)]
+    if len(same) < 2:
+        return (same[0][2] if same else ""), []
+    same.sort(key=lambda x: (not x[0], not x[1], x[2]))
+    return same[0][2], [v for _a, _n, v in same[1:]]
+
+
 def registry_entries() -> list[dict[str, str]]:
     """系统“卸载程序”列表里和 MuMu 有关的条目。"""
     if sys.platform != "win32":
@@ -263,7 +289,7 @@ def find_installs(extra: list[str | Path] | None = None) -> tuple[list[MuMuInsta
     installs = []
     for key, srcs in roots.items():
         ins = build_install(real[key], srcs)
-        ins.version = versions.get(key)
+        ins.version = product_version(real[key]) or versions.get(key)      # 它自己记的准；注册表里那份升级以后不一定跟着改
         installs.append(ins)
     installs.sort(key=lambda i: 0 if any(s.startswith(("进程", "手动")) for s in i.sources) else 1)
     return installs, clues

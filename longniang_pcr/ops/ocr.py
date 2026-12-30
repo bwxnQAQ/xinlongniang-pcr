@@ -28,6 +28,7 @@ _items_checked = False      # “一段都没读到”的时候，已经拿不�
 _raw: Callable[[np.ndarray], Any] | None = None      # 读字组件原样的结果（只在核对的时候用）
 context: dict[str, Any] = {}      # 正在读哪一块、用的哪种读法（自测里的假 OCR 靠它知道该回什么；排查时也有用）
 LINE_MIN_SCORE = 0.45             # 单行读法的把握低于这个就当没读出来
+MAX_THREADS = 4                   # 读字最多用几个线程（见 _fewer_threads）
 
 
 def _seq(x: Any) -> list[Any]:
@@ -124,11 +125,50 @@ def _full_call(engine: Any) -> Callable[[np.ndarray], Any]:
     return call
 
 
+def threads(cores: int | None = None) -> int:
+    """读字用几个线程：最多 MAX_THREADS 个，不超过物理核数（四核以下的电脑和原来一样多，不会变慢）。"""
+    if not cores:
+        try:
+            import psutil
+
+            cores = psutil.cpu_count(logical=False)
+        except Exception:  # noqa: BLE001
+            cores = None
+    return max(1, min(MAX_THREADS, int(cores or (os.cpu_count() or 2) // 2 or 1)))
+
+
+def _fewer_threads() -> None:
+    """读字组件底下的 onnxruntime 默认有几个物理核就开几个线程，干完活还要空转着等下一次。核多的电脑上几十个线程抢着读一小条字，
+    CPU 跑满、反而更慢（2026-12-30 有玩家在 i9-14900K 上量：同一组字，默认 1938 毫秒、烧掉 57.6 秒 CPU；4 个线程 979 毫秒、6.8 秒 CPU）。
+    改成最多 4 个线程、等的时候睡着。读出来的字、位置、把握和原来一模一样（工作区 26 张整页、120 条单行对过）。
+
+    新旧两种读字组件建会话时都拿 onnxruntime.SessionOptions 当底子，换掉它就行；新的那种到第一次读字才建会话，所以换上以后不还原
+    （这个进程里只有读字用 onnxruntime）。换不成就照默认的来。"""
+    try:
+        import onnxruntime as ort
+
+        real = ort.SessionOptions
+        if getattr(real, "lnpcr", False):
+            return
+        n = threads()
+
+        def options(*a: Any, **k: Any) -> Any:
+            o = real(*a, **k)
+            o.intra_op_num_threads, o.inter_op_num_threads = n, 1
+            o.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            return o
+        options.lnpcr = True                # type: ignore[attr-defined]
+        ort.SessionOptions = options        # type: ignore[misc]
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _load() -> None:
     global _reader, _liner, _itemizer, _state, _error, _raw
     if os.environ.get("LNPCR_NO_OCR"):                              # 自测：不装真的读字组件。装了的电脑上一条自测要读几千次字、跑十几分钟，
         _state, _error = "missing", "自测时不用真的读字组件"          # 而且结果会跟着这台电脑装没装变——自测要的是哪儿跑都一样
         return
+    _fewer_threads()                                                # 要在导入读字组件之前
     try:
         try:
             from rapidocr import RapidOCR

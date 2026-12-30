@@ -170,8 +170,12 @@ def random_loadouts(gd: Any, unit_ids: list[int], rng: random.Random, mode: str 
 
 
 def full_loadouts(gd: Any, unit_ids: list[int], seed: int = 0) -> dict[int, list]:
-    """人人三件 ★5（饰品是自己属性的黎明 α）、词条都炼成而且档次高：单人项「满练」那份先验用。"""
-    return random_loadouts(gd, unit_ids, random.Random(seed), "full", moon=False)[1]
+    """人人三件 ★5（饰品是自己属性的黎明 α）、词条都炼成而且档次高：单人项「满练」那份先验用。
+    每个人用自己的随机数：名单里多了新角色，别人配到的词条不跟着变（2026-12-30：插进 3 个新角色，后面 14 个人被当成练度变了、白重学一遍）。"""
+    out: dict[int, list] = {}
+    for uid in sorted(int(u) for u in unit_ids):
+        out.update(random_loadouts(gd, [uid], random.Random(seed * 1_000_003 + uid), "full", moon=False)[1])
+    return out
 
 
 def count(loadouts: dict[int, list]) -> int:

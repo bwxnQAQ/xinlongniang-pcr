@@ -4,6 +4,7 @@
 
 - 只看屏幕、只模拟触摸；只连 MuMu，没有 MuMu 自带的触控接口就不发触摸（device/device.py）。
 - 战斗中除了打开全 SET 和四倍速，不点别的。
+- 「战斗跳过」（国服 12.6.1 加的：不打直接走到下一格）任何时候都不点：拿不到奖励和过关分（2026-12-30 用户定）。
 - 认不出的画面：只照通用办法动手（2026-12-06 00:34 用户要的「没见过的画面别卡住」，见 afk.py；原来可以勾选项改回「认不出就不动手」，16:06 用户让删了这个选项）——
   只点「跳过」「关闭」「下一步」、只有一个「确认」的提示框、右上角空白处；写着要花东西、撤退、拆装备、设定这类字的一概不点；战斗里不碰；
   读字组件不可用、看不出画面上写了什么时一下都不点。
@@ -38,6 +39,12 @@ def pay_word(text: str) -> str | None:
     """对话框上的字里有没有「要花东西」的词；有就返回那个词（这种对话框不点确认）。"""
     t = _clean(text)
     return next((w for w in PAY_WORDS if w in t), None)
+
+
+def skips_battle(text: str) -> bool:
+    """对话框问的是不是「战斗跳过」（不打直接走下一格）。是就只点「取消」。"""
+    t = _clean(text)
+    return "跳过" in t and "战斗" in t
 
 
 def purchase_ok(price: int | None, have: int | None, left: int | None) -> bool:

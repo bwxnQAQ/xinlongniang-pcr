@@ -32,15 +32,16 @@ function dlgOpen(text, both){
 }
 const askBox = text => dlgOpen(text, true);
 const tellBox = text => dlgOpen(text, false);
-// 好几个选项的提示框：choices 从左到右排在「取消」后面，primary 是主按钮（默认第一个）。返回点的是第几个；取消、按 Esc 返回 -1
-function pickBox(text, choices, primary = 0){
+// 好几个选项的提示框：choices 从左到右排在「取消」后面，primary 是主按钮（默认第一个）。返回点的是第几个；取消、按 Esc 返回 -1。
+// 删东西的（danger）：按钮是红的，primary 给 -1，默认停在「取消」上，按回车不会删
+function pickBox(text, choices, primary = 0, danger = false){
   return new Promise(res => {
     if (DLG.done) dlgClose(false);
     const row = $('dlgbtn'), keep = row.innerHTML;
     const done = i => { row.innerHTML = keep; DLG.done = null; $('dlg').hidden = true; res(i); };
     $('dlgmsg').textContent = String(text == null ? '' : text);
     row.innerHTML = '<button class="ghost" data-i="-1">取消</button>' +
-      choices.map((c, i) => '<button class="' + (i === primary ? 'primary' : '') + '" data-i="' + i + '">' + esc(c) + '</button>').join('');
+      choices.map((c, i) => '<button class="' + (danger ? 'danger' : i === primary ? 'primary' : 'ghost') + '" data-i="' + i + '">' + esc(c) + '</button>').join('');
     row.querySelectorAll('button').forEach(b => { b.onclick = () => done(Number(b.dataset.i)); });
     DLG.done = v => done(v ? primary : -1);
     $('dlg').hidden = false;
@@ -313,7 +314,21 @@ async function claudeKey(){
   menu.dev.claude.key = true; drawLists(); setButtons();
 }
 function find(key){ return [].concat(menu.scan || [], menu.other || [], menu.test || []).find(it => it.key === key); }
+// 卸载：先列出要删哪几处、多大，点「卸载」才删；成了以后后台退出、这个窗口关掉，删完由后台弹窗口说结果（tools/uninstall.py）
+async function uninstallAsk(){
+  tellBox('正在看要删哪些……');
+  let r;
+  try { r = await api('/api/uninstall'); } catch (e) { r = {ok: false, why: '后台没有回答，再点一次。'}; }
+  if (!r.ok){ await tellBox(r.why); return; }
+  if (await pickBox(r.text, ['卸载'], -1, true) < 0) return;
+  const got = await api('/api/uninstall', {});
+  if (!got.ok){ await tellBox(got.msg || '没能开始卸载'); return; }
+  gone = true;
+  document.body.innerHTML = '<div style="padding:28px;font-size:14px">正在卸载，删完会弹一个窗口告诉你。这个窗口可以关了。</div>';
+  setTimeout(() => { try { window.close(); } catch (e) {} }, 400);
+}
 async function run(key){
+  if (key === 'uninstall') return uninstallAsk();
   const it = find(key);
   if (it && it.confirm && !await askBox(it.confirm)) return;
   const p = acc && acc.progress;

@@ -170,10 +170,17 @@ class PageResult:
         return self.kind != "unknown"
 
 
+# 识图（OpenCV）最多用几个线程。默认有几个线程就开几个，一秒看四五次画面，核多的电脑上大半花在分活上：
+# 2026-12-30 有玩家在 32 线程的电脑上量，30 眼从 1359 毫秒 CPU 降到 453，每一眼只慢 1.5 毫秒。认出来的结果一样
+CV_THREADS = 2
+
+
 class PageBook:
     """页面规则 + 模板。assets/pages/pages.json 和 templates.npz 由 tools/dev/build_pages.py 生成。"""
 
     def __init__(self, folder: str | Path):
+        if cv2.getNumThreads() > CV_THREADS:
+            cv2.setNumThreads(CV_THREADS)
         folder = Path(folder)
         spec = json.loads((folder / "pages.json").read_text(encoding="utf-8"))
         with open(folder / "templates.npz", "rb") as f:          # 用 Python 打开，中文路径没问题

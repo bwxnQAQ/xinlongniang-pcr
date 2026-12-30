@@ -25,7 +25,7 @@ from longniang_pcr.maze.common import halt, names, tap_key, tap_wait
 from longniang_pcr.maze.loop import Ctx, Page
 
 WIN_PAGES = ("win_crown", "win", "win_next")
-LOSE_PAGES = ("defeat", "defeat_next")
+LOSE_PAGES = ("defeat", "defeat_next", "defeat_relic")
 SET_TAPS = 2                # 「立即发动」是个开关：点一次没亮再补一次，还不亮就不再点
 SPEED_TAPS = 3              # 倍速点一下换一档，三档转一圈
 OFF_LOOKS = 2               # 连着这么多次看到「没开」才点（放大招的一瞬间按钮会被盖住）
@@ -423,14 +423,30 @@ def retries_left(ctx: Ctx, f: Fight) -> int:
     return max(0, int(ctx.cfg["maze"]["defeat_retries"]) - f.attempt + 1)
 
 
+def _again(ctx: Ctx, seen: Seen, why: str) -> None:
+    """点「重新挑战」。手里有免除败北的遗物时（「星辉吐息」；2026-12-30 起），这个位置换成了「使用迷宫遗物」：
+    点它不会马上用掉，先弹「发动迷宫遗物」问一次，「重新挑战」在那个框里（on_use_relic）。"""
+    relic = seen.page == "defeat_relic"
+    box = ctx.eyes.defeat_box(seen.img, "relic" if relic else "retry") or BOX["defeat.retry"]
+    tap_wait(ctx, seen, box, f"使用迷宫遗物（遗物不用掉：弹出来的框里点「重新挑战」，{why}）" if relic else f"重新挑战（{why}）")
+
+
+def on_use_relic(ctx: Ctx, seen: Seen) -> None:
+    """「发动迷宫遗物」：要不要用「星辉吐息」把这一场从失败改成胜利（仅限一次），「取消」「重新挑战」「发动」。
+    2026-12-31 你定的：遗物不用掉，点「重新挑战」换队重打；「发动」不点。"""
+    if ctx.state.stage < INSIDE and not ctx.opts.resume:
+        halt(ctx, seen, "running_lap", "游戏停在一局进行中的「发动迷宫遗物」上，这一次没点「接着打」，不动它，停下")
+    tap_key(ctx, seen, "userelic.retry", "重新挑战（遗物不用掉）")
+
+
 def on_defeat(ctx: Ctx, seen: Seen) -> None:
-    """战斗失败：还有重打次数就「重新挑战」（回到编队，问判断模块排除输过的队以后派谁）；用完了就「结束」，回地图撤退重开。"""
+    """战斗失败：还有重打次数就「重新挑战」（回到编队，问判断模块排除输过的队以后派谁）；用完了就「结束」，回地图撤退重开。
+    「跳过」（战斗跳过，没有奖励和过关分）绝不点。"""
     s = ctx.state
     if s.stage < INSIDE:                         # 一开始游戏就停在一场打输了的「战斗失败」上：点「重新挑战」进编队，编队那边会退回地图接手
         if not ctx.opts.resume:
             halt(ctx, seen, "running_lap", "游戏停在一局进行中的「战斗失败」上，这一次没点「接着打」，不动它，停下")
-        box = ctx.eyes.defeat_box(seen.img, "retry") or BOX["defeat.retry"]
-        tap_wait(ctx, seen, box, "重新挑战（接着打进行中的一局：先进编队，再退回地图接手）")
+        _again(ctx, seen, "接着打进行中的一局：先进编队，再退回地图接手")
         return
     _late_result(ctx, False)
     f = s.fight
@@ -445,8 +461,7 @@ def on_defeat(ctx: Ctx, seen: Seen) -> None:
         ctx.log.say(f"      这一场（{kind}）输了，已经打了 {f.attempt} 次，还能再打 {left} 次。问判断模块换哪一队：")
         no_team = not team.decide(ctx)
     if left > 0 and not no_team:
-        box = ctx.eyes.defeat_box(seen.img, "retry") or BOX["defeat.retry"]
-        tap_wait(ctx, seen, box, "重新挑战（换一队）")
+        _again(ctx, seen, "换一队")
         return
     one_shot = team.is_single(ctx)
     why = (f"{kind}输过的队都排除以后，名单里凑不出别的队了" if no_team
@@ -478,4 +493,6 @@ PAGES = {
     "win_next": Page(on_win, stage=INSIDE, same_limit=5),
     "defeat": Page(on_defeat, same_limit=6),      # 没进到局里（刚启动）也认：接着打的时候可能就停在这一页
     "defeat_next": Page(on_defeat_next, stage=INSIDE),
+    "defeat_relic": Page(on_defeat, same_limit=6),      # 「重新挑战」的位置换成「使用迷宫遗物」的那种（手里有免除败北的遗物）
+    "dlg_use_relic": Page(on_use_relic, same_limit=6),
 }

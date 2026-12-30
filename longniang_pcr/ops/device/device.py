@@ -69,6 +69,7 @@ class Device:
         self._cap_thread: threading.Thread | None = None   # 最近一次 MuMu 接口截图的线程（超时了还卡在接口里的话就不再往里塞）
         self._adb_since: float | None = None       # 截图从什么时候起退到了 ADB（None = 没退）
         self._adb_tried = 0.0                      # 上次试着换回 MuMu 接口的时间
+        self.nemu_log: list[dict[str, Any]] = []   # MuMu 接口没连上时，每一次试的结果
 
     # ---- 连接 ----
     @classmethod
@@ -83,6 +84,7 @@ class Device:
         if not grab.pick(rep):
             raise DeviceError("截不到模拟器的画面（MuMu 接口和 ADB 都试过了）。先跑一次“连接测试”看看哪里不对。")
         dev = cls(t, nemu, grab)
+        dev.nemu_log = list(rep.data.get("nemu_attempts") or []) if nemu is None else []
         img = dev.screenshot()
         dev.size = (img.shape[1], img.shape[0])
         return dev
@@ -92,9 +94,13 @@ class Device:
         return self.nemu is not None
 
     def describe(self) -> dict[str, Any]:
-        return {"serial": self.target.serial, "index": self.target.index, "android": self.target.android,
-                "size": list(self.size), "screenshot": self.grabber.name,
-                "touch": "MuMu 接口" if self.can_touch else "无", "game": self.target.game}
+        d = {"serial": self.target.serial, "index": self.target.index, "android": self.target.android,
+             "size": list(self.size), "screenshot": self.grabber.name,
+             "touch": "MuMu 接口" if self.can_touch else "无", "game": self.target.game,
+             "mumu": getattr(getattr(self.target, "install", None), "version", "") or ""}
+        if self.nemu_log:
+            d["nemu_log"] = self.nemu_log
+        return d
 
     # ---- 截图 ----
     def screenshot(self) -> np.ndarray:

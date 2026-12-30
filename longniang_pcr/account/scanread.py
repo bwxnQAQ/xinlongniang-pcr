@@ -36,6 +36,8 @@ UE_SMALL_LABEL = {"one": (304, 176, 75, 22), "two": (204, 176, 75, 22)}     # �
 UE_SMALL_ITEM = (180, 330, 165, 205)             # 整屏读字里，左上小图标那条「等级370」的左上角落在这个范围（x0, x1, y0, y1）
 UE_LABEL_LEAD = 2                                # 单独裁下来读时，票最多的数要比第二多出这么多票才收（模拟 666 次：读错 0、没读出 1.5%）
 UE_LABEL_ANCHORS = "等级級"                        # 读出来的字里得有「等」「级」之一，后面紧跟着数字，才算读到了等级（画上的花纹常读出一两个数字来）
+UE_CAP_BOX = (1058, 150, 160, 34)                # 右上角「强化Lv上限 370」那一条（整屏读字没读出上限时单独裁下来读）
+UE_TOP_TEXT = "已强化至强化等级上限"               # 「此专用装备1已强化至强化等级上限。」：等级 = 强化上限
 UE_FRAME_ROWS = (112, 198)                       # 左上专武图标的竖边在这几行之间
 UE_FRAME_X = {"one": ((277, 289), (374, 386)), "two": ((178, 189), (471, 487))}   # 图标左右两条竖边的位置：一把专武在正中、两把并排
 UE_FRAME_EDGE = 150                              # 竖边那一列横向的亮度变化（Sobel 平均）到这个才算有边（真机：有边 370～640，没有 22～80）
@@ -88,7 +90,7 @@ def header(items: list[Item]) -> dict[str, Any]:
     base = next((t for t, (x, y, _w, _h), _s in items if 200 <= x <= 480 and 88 <= y <= 110 and not t.startswith("品级")), "")
     return {"base": base,
             "love": number_after(items, "好感度", 300, 420, 480, 560),
-            "rank": number_after(items, "品级", 520, 600, 480, 560),
+            "rank": number_after(items, "品级", 415, 600, 480, 560),        # 2026-12-30 新客户端：数字在 x≈434（以前在 x≈545）
             "level": number_after(items, "等级", 300, 420, 530, 600),
             "power": number_after(items, "战力", 270, 420, 560, 640)}
 
@@ -204,15 +206,52 @@ def tutorial(norm: np.ndarray | None, items: list[Item]) -> str:
     return "".join(it[0] for it in lines)
 
 
+def says_max(text: str) -> bool:
+    """「等级MAX」（2026-12-30 新客户端：专武强化到上限时图标上不再写「等级370」，改写「等级MAX」）。
+    「等」「级」之一后面跟着的字里没有数字、M A X 三个字母认出两个以上就算（X 常读成 x、×，A 读成 4 的不算——有数字就不认）。"""
+    flat = re.sub(r"[\s.,。·:：]", "", text or "").upper()
+    at = max(flat.rfind(c) for c in UE_LABEL_ANCHORS)
+    tail = flat[at + 1:] if at >= 0 else ""
+    return 2 <= len(tail) <= 4 and not re.search(r"\d", tail) and len(set(tail) & set("MAX×")) >= 2
+
+
+def ue_cap(items: list[Item]) -> int | None:
+    """右上角「强化Lv上限 370」里的 370；整屏读字里没有返回 None。"""
+    for t, (x, y, _w, _h), _s in items:
+        m = re.search(r"Lv上限(\d{1,3})$", t.replace(" ", ""), re.I)
+        if m and x >= PANEL_X and y <= 220 and 1 <= int(m.group(1)) <= 400:
+            return int(m.group(1))
+    return None
+
+
+def ue_cap_label(img: np.ndarray | None) -> int | None:
+    """把右上角「强化Lv上限 370」那一条单独裁下来读（整屏读字没读出来时）。要读到「限」，后面全是数字。"""
+    from longniang_pcr.ops import ocr
+
+    if img is None or not ocr.available():
+        return None
+    for zoom in (2.0, 3.0):
+        m = re.search(r"限(\d{1,3})$", re.sub(r"[\s.,。·:：]", "", ocr.read_region(img, UE_CAP_BOX, zoom=zoom) or ""))
+        if m and 1 <= int(m.group(1)) <= 400:
+            return int(m.group(1))
+    return None
+
+
 def ue_tab(items: list[Item], norm: np.ndarray | None = None, img: np.ndarray | None = None) -> dict[str, Any]:
     """{"name": 专武名, "level": 等级（没读到 None）, "cap": 强化上限, "none": 这一页写着没有 / 没装}。
     等级没读出来时：页面上写着「今后登场」这类字，或者图标是灰的（给了 norm 才看），都算没装（none，等级记 0，带 "grey" 的是看图标定的）；
     底下是「获取方法」「装备」两个按钮、写着「可使用专用装备辉光球」的，是专武做出来了还没装（"off"，2026-12-06 排查包 114909：
     右边的大图标是彩色的预览、左上的小图标才是灰的，以前当成「没读出来」）。
     底下有「强化」这几个按钮的是装了专武的页面，图标再淡也不算没装（颜色淡的专武图标不会被当成灰的）；
-    这种页面上整屏读字没读出「等级370」（字压在图标的画上，有的图标会把字搅乱），给了 img 就把那一条单独裁下来、去掉画再读（"label"）。"""
+    这种页面上整屏读字没读出「等级370」（字压在图标的画上，有的图标会把字搅乱），给了 img 就把那一条单独裁下来、去掉画再读（"label"）。
+    2026-12-30 新客户端：强化到上限的写「等级MAX」，等级就是右上角「强化Lv上限」后面的数。"""
     panel = [it for it in items if it[1][0] >= PANEL_X and 130 <= it[1][1] <= 640]
     out: dict[str, Any] = {"name": "", "level": None, "cap": None, "none": False}
+    text = "".join(t for t, _b, _s in panel)
+    big_max = any(says_max(t) and y <= 330 for t, (_x, y, _w, _h), _s in panel)
+    top = big_max or small_says_max(items) or UE_TOP_TEXT in text.replace(" ", "")      # 图标上写着「等级MAX」，或者底下写着已经强化到上限
+    if top:
+        out["cap"] = ue_cap(items) or ue_cap_label(img)
     for t, (x, y, _w, _h), _s in panel:
         flat = t.replace(" ", "")
         m = re.match(r"强化Lv上限(\d+)$", flat)
@@ -236,6 +275,8 @@ def ue_tab(items: list[Item], norm: np.ndarray | None = None, img: np.ndarray | 
                 break
     if out["level"] is not None and out["cap"] is not None and out["level"] > out["cap"]:
         out["level"] = None                      # 比强化上限还高：读错了（多半是图标的画混进了数字），重读
+    if out["level"] is None and big_max:
+        out["level"] = out["cap"]                # 「等级MAX」= 强化上限（上限也没读出来就还是 None）
     small_lv = _small_item_level(items, out["cap"])
     tried = False
     if out["level"] is None and small_lv is not None:
@@ -248,7 +289,8 @@ def ue_tab(items: list[Item], norm: np.ndarray | None = None, img: np.ndarray | 
         out["level"] = None
         if got is not None:
             out["level"], out["label"] = got
-    text = "".join(t for t, _b, _s in panel)
+    if out["level"] is None and top and out["cap"] is not None:
+        out["level"], out["label"] = out["cap"], "写着已经强化到上限"
     out["none"] = out["level"] is None and any(k in text for k in UE_NONE_WORDS)
     bottom = {it[0].replace(" ", "") for it in panel if 530 <= it[1][1] <= 600}
     on = bool(bottom & set(UE_ON_BUTTONS))
@@ -286,7 +328,9 @@ def ue_layout(norm: np.ndarray | None) -> str | None:
 def label_level(text: str, cap: int | None = None) -> int | None:
     """单独裁下来读的「等级370」→ 370。要读到「等」或「级」（「等级」前面多读出一两个乱字不要紧，两个字读错一个也不要紧），
     它后面到末尾得全是数字（「370|」「37Z0」这种不认，换下一种读法）；要在 1～强化上限（没读到上限按 400）之间。
-    只有数字没有「等级」的不认：没装专武的图标上，画里的花纹会读出「2」「3」这种数。"""
+    只有数字没有「等级」的不认：没装专武的图标上，画里的花纹会读出「2」「3」这种数。「等级MAX」就是强化上限。"""
+    if says_max(text):
+        return cap
     flat = re.sub(r"[\s.,。·:：]", "", text or "")
     at = max(flat.rfind(c) for c in UE_LABEL_ANCHORS)
     if at < 0:
@@ -348,9 +392,17 @@ def ue_level_label(img: np.ndarray, norm: np.ndarray | None = None, cap: int | N
     return v, f"{where}（{votes[v]} 种读法一致）"
 
 
-def _small_item_level(items: list[Item], cap: int | None = None) -> int | None:
-    """整屏读字里左上小图标那条「等级370」读成了多少（读不到 None）。"""
+def small_says_max(items: list[Item]) -> bool:
+    """左上小图标上写的是不是「等级MAX」。"""
     x0, x1, y0, y1 = UE_SMALL_ITEM
+    return any(says_max(t) and x0 <= x <= x1 and y0 <= y <= y1 for t, (x, y, _w, _h), _s in items)
+
+
+def _small_item_level(items: list[Item], cap: int | None = None) -> int | None:
+    """整屏读字里左上小图标那条「等级370」读成了多少（读不到 None）；「等级MAX」就是强化上限。"""
+    x0, x1, y0, y1 = UE_SMALL_ITEM
+    if cap is not None and small_says_max(items):
+        return cap
     for t, (x, y, _w, _h), _s in items:
         m = re.match(r"等级(\d{1,3})$", t.replace(" ", ""))
         if m and x0 <= x <= x1 and y0 <= y <= y1:
@@ -447,9 +499,21 @@ def knight_page(items: list[Item]) -> str | None:
         return "role"
     if re.search(r"\d+/1000", text) or "属性攻击力" in text:
         return "level"
-    if re.search(r"\d/\d", text):
+    if "强化数" in text or knight_masters(items) is not None:     # 2026-12-30 新客户端：大师技能页右上角多了一行「强化数:112/126」
+        return "master"
+    if re.search(r"(?<!\d)\d/\d(?!\d)", text):
         return "tree"
     return "master"
+
+
+def knight_masters(items: list[Item]) -> tuple[int, int] | None:
+    """「大师技能」页右上角的「强化数:112/126」（2026-12-30 新客户端才有）：（点了几个, 一共几个）。没有这一行返回 None。
+    和属性技能树上的「5/5」「6/6」不会混：那些斜杠后面只有一位数；属性等级页的「1000/1000」也不会（斜杠后面四位）。"""
+    for t, (x, y, _w, _h), _s in items:
+        m = re.search(r"(?<!\d)(\d{1,3})/(\d{2,3})$", t.replace(" ", ""))
+        if m and x >= 800 and 130 <= y <= 250 and int(m.group(1)) <= int(m.group(2)):
+            return int(m.group(1)), int(m.group(2))
+    return None
 
 
 def knight_levels(items: list[Item]) -> dict[str, int] | None:

@@ -15,6 +15,7 @@
 - 不认识的对话框：等 6 秒，有「关闭」点关闭、有「跳过」点跳过；只有一个「确认」、没有「取消」的提示框点那个确认。
 - 整页认不出来：等 8 秒，只点「跳过」「关闭」「下一步」，都没有就点右上角空白处；两次认出页面之间最多点两下，一次运行最多十下。
 - 上面写着要花东西、撤退、拆装备、设定这类字的一概不点；像在等你做决定的（「选择」「确认」…）不点空白处；战斗里不碰。
+- 「战斗跳过」（不打直接走下一格，没有奖励和过关分）绝不点：和「挑战」并排的「跳过」不碰；弹出来问要不要跳过战斗的，点「取消」。
 对不上上面任何一条的画面：照旧等一会儿就停（请你手动点）。每一下都存截图、记日志，次数有上限。
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from longniang_pcr.ops import ocr as OCR
-from longniang_pcr.ops.rules import BLOCK, PAY_WORDS
+from longniang_pcr.ops.rules import BLOCK, PAY_WORDS, skips_battle
 from longniang_pcr.ops.vision.pages import to_norm
 
 NBox = tuple[float, float, float, float]
@@ -64,6 +65,7 @@ SCREEN_AFTER = 8.0                              # 整页连着认不出这么久
 SCREEN_STEPS = 2                                # 两次认出页面之间最多照通用办法点这么多下，还过不去就照旧请你手动点
 SCREEN_MAX = 10                                 # 一次运行最多照通用办法点这么多下（整页的）
 SCREEN_TAPS = ("跳过", "SKIP", "关闭", "下一步")
+SAME_ROW = 40.0                                 # 两个按钮的中心上下差不到这么多 = 并排的
 SCREEN_SPOT: NBox = (1120.0, 84.0, 110.0, 44.0)  # 右上角空白处（和 layout 的 splash.any 同一块）
 NO_SCREEN = PAY_WORDS + ("撤退", "放弃", "报酬", "通行证", "门票", "分解", "强化", "解锁", "装备", "卸下", "保护", "扫荡", "收取",
                          "出售", "删除", "重置", "设定", "设置", "菜单", "退出", "结算", "登录", "账号")
@@ -154,6 +156,15 @@ def go_away(texts: list[tuple[str, tuple[int, int, int, int]]], joined: str) -> 
     return Act("goaway", f"取消（{what}：哪儿都不去，只关掉）", _pad(b))
 
 
+def beside_fight(texts: list[tuple[str, tuple[int, int, int, int]]], b: tuple[int, int, int, int]) -> bool:
+    """这个「跳过」是不是「战斗跳过」（不打直接走，拿不到奖励和过关分）：是就不能点。两处有它：
+    「战斗准备」上和「挑战」并排；「战斗失败」上夹在「结束」和「重新挑战」中间（2026-12-31 真机，两处都见过）。"""
+    if any("战斗失败" in t for t, _b in texts):
+        return True
+    mid = b[1] + b[3] / 2.0
+    return any("挑战" in t and abs(mid - (f[1] + f[3] / 2.0)) <= SAME_ROW for t, f in texts)
+
+
 def screen_act(texts: list[tuple[str, tuple[int, int, int, int]]], faint: str) -> Act | None:
     """一局里面整页认不出来（不是对话框）：照通用办法点哪里；不该点返回 None（照旧请你手动点）。"""
     calm = calm_text(faint)
@@ -161,8 +172,13 @@ def screen_act(texts: list[tuple[str, tuple[int, int, int, int]]], faint: str) -
         return None
     for w in SCREEN_TAPS:
         b = _find(texts, (w,))
-        if b is not None:
-            return Act("screen_tap", f"{w}（认不出的画面，照通用办法）", _pad(b))
+        if b is None:
+            continue
+        if w in ("跳过", "SKIP") and beside_fight(texts, b):      # 「战斗跳过」不点；同一页上有「下一步」就点它，没有就不动
+            w, b = "下一步", _find(texts, ("下一步",))
+            if b is None:
+                return None
+        return Act("screen_tap", f"{w}（认不出的画面，照通用办法）", _pad(b))
     if any(w in calm for w in NO_POKE_SCREEN):
         return None
     return Act("screen_poke", "点一下右上角空白处（认不出的画面，照通用办法翻过去）", SCREEN_SPOT)
@@ -205,8 +221,14 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
                     return Act("download", "确认（进游戏前要下载一点数据）", _pad(b))
             return None
         if any(w in faint for w in PAY_WORDS):          # 计划里定的：付费确认一律取消或停下。走回迷宫的路上点「取消」/「关闭」，平时停下交给你
-            b = _find(texts, ("取消", "关闭")) if recovering else None
-            return Act("cancel", "取消（像是要花宝石 / 买东西的确认，一律不点「确认」）", _pad(b)) if b is not None else None
+            if not recovering:
+                return None
+            for w, why in (("取消", "像是要花宝石 / 买东西的确认，一律不点「确认」"),
+                           ("关闭", "弹窗上有花宝石 / 买东西这类字：只关掉，别的不点")):      # 「关闭」多半是主页的「通知」：公告标题里写着「礼包」「限购」
+                b = _find(texts, (w,))
+                if b is not None:
+                    return Act("cancel", f"{w}（{why}）", _pad(b))
+            return None
         if "日期" in joined and "变更" in joined:
             b = _find(texts, OKAY)
             if b is not None:
@@ -234,6 +256,9 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
         # 问要不要「前往…」的（生日剧情解锁这类）点「取消」。往回走的路上马上处理；平时（一局里面）要等它稳稳地停了一会儿才动（generic_ok），
         # 次数有上限，每次都存原图
         if recovering or generic_ok:
+            if skips_battle(faint):                      # 问要不要跳过这场战斗：绝不跳过
+                b = _find(texts, ("取消", "返回", "否"))
+                return Act("goaway", "取消（问要不要跳过战斗：跳过了没有奖励和过关分，不跳）", _pad(b)) if b is not None else None
             act = go_away(texts, joined)
             if act is not None:
                 return act
@@ -254,7 +279,7 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
     if "下载" in joined and any(w in joined.upper() for w in ("%", "MB", "下载中", "正在下载")):
         return Act("wait", "正在下载数据，等它下完", CENTER)       # 不点，只是告诉外面“这不是卡住了”
     b = _find(texts, ("跳过", "SKIP"))
-    if b is not None:
+    if b is not None and not beside_fight(texts, b):
         return Act("skip", "跳过", _pad(b))
     b = _find(texts, ("关闭",))
     if b is not None:                                # 先关弹窗再点导航：主页 / 冒险页自己没有「关闭」，看得见它就说明上面盖着东西，导航点了也没用

@@ -122,6 +122,14 @@ def env_info(root: Path) -> dict[str, Any]:
         info["sim"]["files"] = install.describe()         # 装好的记录和 versions 里每一份现在什么样（模拟程序「没了」时看少的是哪样）
     except Exception:  # noqa: BLE001
         pass
+    try:                                             # MuMu 装在哪、哪一版、有哪些实例和接口文件（2026-12-30：有人更新 MuMu 以后连不上接口）
+        from longniang_pcr.ops.device import mumu
+
+        installs, _clues = mumu.find_installs()
+        info["mumu"] = [{"root": str(i.root), "version": i.version, "from": sorted(set(i.sources)), "vms": i.vms,
+                         "dlls": [str(d.relative_to(i.root)) for d in i.dlls], "cli": [str(c.relative_to(i.root)) for c in i.cli]} for i in installs]
+    except Exception:  # noqa: BLE001
+        pass
     try:                                             # 模拟结果缓存多大、缓存和项目所在的盘还剩多少（2026-12-27：有玩家 C 盘被缓存吃掉几十 G、盘满了开不了局）
         from longniang_pcr.sim import cache as CA
 

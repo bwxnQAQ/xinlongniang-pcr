@@ -414,14 +414,17 @@ class Eyes:
         return out
 
     def defeat_box(self, img: np.ndarray, which: str) -> NBox | None:
-        """失败页面上「重新挑战」（retry）/「结束」（end）在哪。首领战的失败页面按钮比普通战低一截，所以现找；找不到返回 None。"""
+        """失败页面上「重新挑战」（retry）/「结束」（end）/「使用迷宫遗物」（relic：手里有免除败北的遗物时，在「重新挑战」的位置）在哪。
+        首领战的失败页面按钮比普通战低一截；2026-12-30 起中间又多了个「跳过」（战斗跳过，不点），「结束」挪到了左边。
+        所以现找这几个字，点的范围只比字宽一点，离「跳过」至少 40 像素；找不到返回 None。"""
         key = f"btn_defeat_{which}"
         if key not in self.book.marks:
             return None
         score, (x, y, _w, _h) = self.book.find_mark(img, key)
         if score < float(self.book.marks[key].get("thr", 0.8)):
             return None
-        return (x - (60.0 if which == "retry" else 80.0), y - 6.0, 230.0, 40.0)
+        dx, w = {"retry": (35.0, 175.0), "relic": (11.0, 175.0), "end": (57.0, 180.0)}[which]
+        return (x - dx, y - 6.0, w, 40.0)
 
     # ---------------------------------------------------------------- 三选一：招募、印记、遗物
     def choose_buttons(self, img: np.ndarray) -> list[NBox]:

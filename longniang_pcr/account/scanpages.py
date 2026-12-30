@@ -234,16 +234,23 @@ class Pages:
             cur = got
             out["属性技能"] = R.knight_tree(cur[2])
             out["属性技能树"], cur = self._tree(cur)
+        masters = None                                    # 大师技能页上写着的「强化数:112/126」（2026-12-30 新客户端才有）
         got = self._goto("master", cur, KNIGHT_TABS["master"], y1=118)
         if got is not None:
             cur = got
+            masters = R.knight_masters(cur[2])
             cur = self._details(cur, out["强化详情"])
+            masters = masters or R.knight_masters(cur[2])
         got = self._goto("role", cur, KNIGHT_TABS["role"], y1=118)
         if got is not None:
             cur = got
             out["职能精通"] = R.knight_role(cur[2])
             out["职能精通各槽"], cur = self._roles(cur)
-        out["大师技能个数"], cur = self._missions(cur)
+        if masters is not None:
+            out["大师技能个数"] = masters[0]
+            self.log.event("scan_masters", done=masters[0], total=masters[1])
+        else:                                             # 没有那一行（以前的客户端）/ 没读出来：去「任务」里读
+            out["大师技能个数"], cur = self._missions(cur)
         back = None
         for _ in range(LOOKS):                            # 刚从「强化任务」返回时画面还在换：多看几眼再找底下的「角色」
             back = R.find_text(cur[2], "角色", y0=660)
@@ -463,9 +470,14 @@ class Pages:
                         out["rows"] = row + (1 if c else 0)
                         self.log.event("scan_ex5_end", row=row, col=c, read=len(out["items"]))
                         return out
-                    self.tap(box, f"★5 特别装备第 {row + 1} 行第 {c + 1} 个")
-                    self.sleep(0.6)
-                    cur = self.look()
+                    for _again in range(3):                # 弹出「道具详情」（被当成长按）：关掉，再点一次这一格
+                        self.tap(box, f"★5 特别装备第 {row + 1} 行第 {c + 1} 个")
+                        self.sleep(0.6)
+                        cur = self.look()
+                        shut = self.close_item_detail(cur)
+                        if shut is None:
+                            break
+                        cur = shut
                     got = EXS.parse_panel(cur[2], gd, names)
                     if got.id is None:                     # 名字对不上 ★5（还没刷新出来，或者读字错了）：再看一次
                         self.sleep(0.5)
@@ -480,10 +492,19 @@ class Pages:
                 done_rows = row
             before = cur[1]
             a, b = EXS.DRAG
-            self.swipe(a, b, "★5 特别装备列表往下翻", steady=True)
-            self.sleep(0.8)
-            cur = self.look()
-            moved = _shift(before, cur[1])
+            for _again in range(3):
+                self.swipe(a, b, "★5 特别装备列表往下翻", steady=True)
+                self.sleep(0.8)
+                cur = self.look()
+                shut = self.close_item_detail(cur)         # 拖的那一下也可能被当成长按：关掉，没挪动就再拖一次
+                cur = shut or cur
+                moved = _shift(before, cur[1])
+                if moved is None:                          # 对不上：多半是画面还在动 / 有闪光，再看一眼
+                    self.sleep(0.6)
+                    cur = self.look()
+                    moved = _shift(before, cur[1])
+                if shut is None or moved is None or moved >= 20:
+                    break
             self.log.event("scan_ex5_drag", moved=moved, offset=offset, done_rows=done_rows)
             if moved is None:
                 self.log.shot(before, "ex5_drag_before", png=True)
@@ -496,6 +517,23 @@ class Pages:
             offset += moved
         out["why"] = "读的行数到上限了"
         return out
+
+    def close_item_detail(self, cur: tuple) -> tuple | None:
+        """「道具详情」窗口开着就点它的「关闭」，返回关掉以后的一眼；没有这个窗口返回 None。
+        这是长按图标看详情的窗口：点一下只按不到 0.1 秒，可模拟器那一刻卡住了，游戏就当成长按（2026-12-31 真机：读到第 116 件时弹了出来，
+        后面全读不成，连阿尔法强化也没去成）。右边那一栏里也写着「道具详情」，所以还要看标题的位置和底下的「关闭」。"""
+        shut = None
+        for _ in range(3):
+            if not any(t == "道具详情" and 540 <= b[0] <= 700 and b[1] <= 90 for t, b, _s in cur[2]):
+                break
+            btn = R.find_text(cur[2], "关闭", x0=540, x1=740, y0=590, y1=690)
+            if btn is None:
+                break
+            self.log.event("scan_item_detail")
+            self.tap_text(btn, "「道具详情」窗口的「关闭」（刚才那一下被游戏当成了长按）")
+            self.sleep(0.8)
+            shut = cur = self.look()
+        return shut
 
     def _tap_until(self, cur: tuple, find: Any, label: str, done: Any, tries: int = 3) -> tuple:
         """点 find 找到的那几个字，等到 done 看得见；画面还在换、这一下没点上，就再点（最多 tries 次）。返回最后看到的画面。"""
@@ -571,6 +609,7 @@ class Pages:
         读完点左上角返回（停在迷宫首页）。只点导航栏「冒险」、「黎明界迷宫」、「阿尔法强化」和返回箭头，
         「批量解锁」「前往可解锁地点」和节点本身都不碰。走不到返回 nodes=None（沿用上一份）。"""
         cur = self.look()
+        cur = self.close_item_detail(cur) or cur          # 前一项停下时留着的窗口会挡住底下的导航栏
         if not self._alpha_page(cur[2]):
             steps = (("冒险", dict(y0=660), "导航栏「冒险」"), ("黎明界迷宫", dict(y0=400, y1=660), "冒险页的「黎明界迷宫」"),
                      ("阿尔法强化", dict(x0=900, y0=100, y1=500), "迷宫首页的「阿尔法强化」"))

@@ -255,43 +255,93 @@ def nemu_candidates(t: Target) -> list[tuple[Path, Path]]:
     return res
 
 
-def open_nemu(t: Target, rep: Any) -> NemuIpc | None:
-    """连上 MuMu 的截图接口。失败返回 None（原因写进报告）。"""
-    attempts = []
-    for dll, folder in nemu_candidates(t):
-        rec: dict[str, Any] = {"dll": str(dll), "folder": str(folder), "index": t.index}
-        attempts.append(rec)
+NEMU_ROUNDS = 3               # 接口连不上：一共试几轮（模拟器刚打开时接口还没准备好，过一会儿就连上了）
+NEMU_WAIT = 2.0               # 两轮之间等几秒
+NOT_READY = "nemu_connect 返回 0（连接失败）"
+
+
+def _try_nemu(t: Target, dll: Path, folder: Path, rec: dict[str, Any]) -> NemuIpc | None:
+    n = NemuIpc(dll).load()
+    if not n.connect(folder, t.index):
+        rec["result"] = NOT_READY
+        return None
+    rec["handle"] = n.handle
+    if t.game:
         try:
-            n = NemuIpc(dll).load()
-            if not n.connect(folder, t.index):
-                rec["result"] = "nemu_connect 返回 0（连接失败）"
-                continue
-            rec["handle"] = n.handle
-            if t.game:
-                try:
-                    did = n.get_display_id(t.game)
-                    rec["display_id_for_game"] = did
-                    if did is not None and did >= 0:
-                        n.display_id = did
-                except Exception as e:  # noqa: BLE001
-                    rec["display_id_error"] = f"{type(e).__name__}: {e}"
-            try:
-                call_with_timeout(n.resolution, 10.0)
-            except Exception as e:  # noqa: BLE001
-                rec["resolution_error"] = f"{type(e).__name__}: {e}"
-                if n.display_id != 0:
-                    n.display_id = 0
-                    call_with_timeout(n.resolution, 10.0)
-            rec["resolution"] = [n.width, n.height]
-            rec["display_id_used"] = n.display_id
-            call_with_timeout(n.capture, 10.0)  # 真截一张，确认这条路是通的（卡住也只等 10 秒）
-            rec["result"] = "成功"
-            rep.put("nemu_attempts", attempts)
-            return n
+            did = n.get_display_id(t.game)
+            rec["display_id_for_game"] = did
+            if did is not None and did >= 0:
+                n.display_id = did
         except Exception as e:  # noqa: BLE001
-            rec["result"] = f"{type(e).__name__}: {e}"
+            rec["display_id_error"] = f"{type(e).__name__}: {e}"
+    try:
+        call_with_timeout(n.resolution, 10.0)
+    except Exception as e:  # noqa: BLE001
+        rec["resolution_error"] = f"{type(e).__name__}: {e}"
+        if n.display_id == 0:
+            raise
+        n.display_id = 0
+        call_with_timeout(n.resolution, 10.0)
+    rec["resolution"] = [n.width, n.height]
+    rec["display_id_used"] = n.display_id
+    call_with_timeout(n.capture, 10.0)  # 真截一张，确认这条路是通的（卡住也只等 10 秒）
+    rec["result"] = "成功"
+    return n
+
+
+def open_nemu(t: Target, rep: Any) -> NemuIpc | None:
+    """连上 MuMu 的截图接口。失败返回 None，原因写进日志（nemu_trouble）。"""
+    attempts: list[dict[str, Any]] = []
     rep.put("nemu_attempts", attempts)
+    todo = nemu_candidates(t)
+    for turn in range(NEMU_ROUNDS):
+        again = []
+        for dll, folder in todo:
+            rec: dict[str, Any] = {"dll": str(dll), "folder": str(folder), "index": t.index}
+            attempts.append(rec)
+            try:
+                n = _try_nemu(t, dll, folder, rec)
+                if n is not None:
+                    return n
+                again.append((dll, folder))          # 接口文件是好的，只是没连上：过一会儿再试
+            except Exception as e:  # noqa: BLE001
+                rec["result"] = f"{type(e).__name__}: {e}"
+        todo = again
+        if not todo or turn == NEMU_ROUNDS - 1:
+            break
+        time.sleep(NEMU_WAIT)
+    for line in nemu_trouble(t, attempts):
+        rep.warn(line)
     return None
+
+
+def _short(root: Path, path: str) -> str:
+    try:
+        return str(Path(path).relative_to(root))
+    except ValueError:
+        return path
+
+
+def nemu_trouble(t: Target, attempts: list[dict[str, Any]]) -> list[str]:
+    """接口没连上时写进日志的几行：MuMu 是什么版本、试了哪个接口文件、各是什么结果、可以怎么办。"""
+    root = t.install.root
+    who = f"MuMu {t.install.version or '（版本认不出）'}，安卓 {t.android or '？'}，第 {t.index} 个实例，装在 {root}"
+    if not attempts:
+        return [f"MuMu 自带的截图 / 触摸接口没连上：安装文件夹里没找到接口文件 {mumu.DLL_NAME}（{who}）。把 MuMu 更新到最新版，或者重装一遍再试。"]
+    seen: dict[str, int] = {}
+    for a in attempts:
+        key = f"{_short(root, a['dll'])}（目录参数 {_short(root, a['folder']) if a['folder'] != str(root) else '安装目录'}）：{a.get('result', '没有结果')}"
+        seen[key] = seen.get(key, 0) + 1
+    out = [f"MuMu 自带的截图 / 触摸接口没连上（{who}）。"]
+    out += [f"  试过 {k}" + (f"，{n} 次都这样" if n > 1 else "") for k, n in seen.items()]
+    now, old = mumu.stale_instances(t.install.vms, t.index, t.android)
+    if old:
+        out.append(f"  多半是 MuMu 更新以后留下的旧实例挡着：{root / 'vms'} 里现在用的是「{now}」，另外还有「{'」「'.join(old)}」，也是第 {t.index} 个，"
+                   "MuMu 的接口按序号找，会找错。先把 MuMu 整个退出，把旧的那个文件夹挪到别的地方（先别删，里面是旧实例的数据），再打开 MuMu 试。")
+    elif any(a.get("result") == NOT_READY for a in attempts):
+        out.append("  可以试：① 把 MuMu 整个退出（右下角托盘里也退掉）再打开，等安卓桌面出来以后再开始；② MuMu 更新以后原来的实例可能坏了："
+                   "在 MuMu 里新建一个实例、装上游戏，用新的那个；③ 都不行就把 MuMu 更新到最新版或者重装。")
+    return out
 
 
 # ---------------------------------------------------------------- 统一的截图入口

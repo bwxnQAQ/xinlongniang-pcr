@@ -316,6 +316,8 @@ class Launcher:
             return False, "没有这一项"
         if self.running():
             return False, f"「{self.job.feature.title}」还在运行，先等它结束或者点停止"
+        if key == FT.UNINSTALL.key:
+            return False, "卸载要在界面上的「其他」里点（先列出要删什么，确认以后才删）"
         if account:
             ok, msg = self.account_op({"op": "select", "file": account})
             if not ok:
@@ -347,6 +349,23 @@ class Launcher:
             self.job.first = self.base + len(self.lines)
         threading.Thread(target=self._pump, args=(self.job,), name="gui-pump", daemon=True).start()
         return True, ""
+
+    # ---- 卸载（2026-12-28 用户要的）----
+    def uninstall_info(self) -> dict[str, Any]:
+        """要删哪几处、多大；不能卸的话 ok 是 False、why 写着原因。"""
+        import uninstall as UN
+
+        if self.running():
+            return {"ok": False, "why": f"「{self.job.feature.title}」还在运行，先等它结束或者点停止，再卸载"}
+        return UN.report(self.root)
+
+    def uninstall(self) -> tuple[bool, str]:
+        """另起一个 Python 等着删；成了以后这个后台要退出（调用方负责）。"""
+        import uninstall as UN
+
+        if self.running():
+            return False, f"「{self.job.feature.title}」还在运行，先等它结束或者点停止，再卸载"
+        return UN.start(self.root, python=self.python)
 
     def send(self, text: str) -> tuple[bool, str]:
         if not self.running():
@@ -577,6 +596,8 @@ class Server:
                     self._json(la.sim.import_info())
                 elif path == "/api/update_info":
                     self._json(dict(outer.update_info))
+                elif path == "/api/uninstall":
+                    self._json(la.uninstall_info())
                 elif path == "/api/state":
                     outer.last_poll = time.time()
                     try:
@@ -629,6 +650,10 @@ class Server:
                     ok, msg = bool(la.restart), "" if la.restart else "没有更新过，不用重新打开"
                     if la.restart:
                         outer.quit.set()
+                elif path == "/api/uninstall":               # 页面上已经列出要删什么、确认过了：起好删东西的那个以后，这个后台退出
+                    ok, msg = la.uninstall()
+                    if ok:
+                        threading.Timer(0.5, outer.quit.set).start()      # 等这一句回给页面再退
                 elif path == "/api/bye":
                     ok, msg = True, ""
                     outer.bye = time.time()
