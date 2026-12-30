@@ -1,6 +1,9 @@
 """认头像：卡片上的头像 → 角色编号。编号和名字跟判断模块的数据库走，认出谁就能直接拿编号去问。
 
-头像库 data/faces.json 按编号存每个角色的几张指纹：seen 是黎明界里见过并且对上了名字的，icon 是从角色头像原图算出来的。
+头像库 data/faces.json 按编号存每个角色的几张指纹：seen 是黎明界里、扫描时见过并且对上了名字的，icon 是从角色头像原图（资料站）算出来的。
+两份：data/faces.json 随工具带，每次国服更新由开发时的 tools/update_faces.py 补上新角色的原图；data/learned/faces.json 是这台电脑上边用边学的。
+读的时候两份合起来（2026-12-31 用户定的）：随工具带的原图为准；自己学到的照样留着，游戏更新了、工具还没更新时当保险。
+国服比日服晚一年，国服还没出的角色也提前收着原图：玩家电脑上的国服数据库里还没有她就先不认（limit），数据库一更新自己启用，不用等工具出新版。
 指纹的算法在 vision/cards.py 的 fingerprint。宁可不认，不要认错：相似度不到 SAME、或者卡片上的职能 / 属性和记的对不上，都当不认识。
 """
 from __future__ import annotations
@@ -8,7 +11,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 
@@ -37,13 +40,17 @@ def similarity(a: np.ndarray, b: np.ndarray) -> float:
 
 class FaceBook:
     def __init__(self, path: Path | None = None, seed: Path | None = None):
-        """path：读写的那一份（边打边学的存这里）；它还不在时从 seed（随工具带的那一份）读。"""
+        """path：读写的那一份（边打边学的存这里）。seed：随工具带的那一份；path 还不在时整个用它，在的时候合进来（_refresh）。"""
         self.path = Path(path) if path else None
         self.faces: dict[int, dict[str, Any]] = {}      # 编号 → {"seen": [指纹], "icon": [指纹], "role": …, "attr": …}
+        self.hidden: set[int] = set()                   # 提前收着、先不认的人（limit）
         self.dirty = False
+        shipped = seed is not None and Path(seed).is_file()
         if self.path is not None and self.path.is_file():
             self._load(self.path)
-        elif seed is not None and Path(seed).is_file():
+            if shipped:
+                self._refresh(FaceBook(None, seed=seed).faces)
+        elif shipped:
             self._load(Path(seed))
 
     def _load(self, path: Path) -> None:
@@ -55,6 +62,33 @@ class FaceBook:
             fps = {k: [fp for fp in (decode(t) for t in e.get(k) or []) if fp is not None] for k in ("seen", "icon")}
             if fps["seen"] or fps["icon"]:
                 self.faces[int(key)] = dict(fps, role=e.get("role"), attr=e.get("attr"))
+
+    def _refresh(self, shipped: dict[int, dict[str, Any]]) -> None:
+        """把随工具带的那一份合进自己学到的这一份。以前自己这份在就只读自己的：工具更新带来的新头像，老玩家一个也拿不到（2026-12-31 查出来的）。
+        - 原图、职能、属性以随工具带的为准；自己没有的人整个加进来。
+        - 自己学到的头像留着。学错了人的去掉：某张明明是另一个角色的原图（新角色的名字名单里还没有、读成了名字只差一个字的别人，就会记错）。
+        每次读的时候现合，不用记合过没有。"""
+        art = [(u, f.ravel()) for u, e in shipped.items() for f in e["icon"]]
+        if art:
+            owner, mat = np.array([u for u, _f in art]), np.stack([f for _u, f in art]).T
+            for unit, e in self.faces.items():
+                if e["seen"]:
+                    s = np.stack([f.ravel() for f in e["seen"]]) @ mat                 # 每一张学到的 × 每一张原图
+                    own, other = (np.where(owner == unit, s, -1.0).max(axis=1), np.where(owner == unit, -1.0, s).max(axis=1))
+                    good = [f for f, a, b in zip(e["seen"], own, other) if not (b >= SAME and b > a)]
+                    if len(good) < len(e["seen"]):                                     # 记错过的：职能、属性也是照别人的卡记的，一起不要
+                        e.update(seen=good, role=None, attr=None)
+        for unit, new in shipped.items():
+            e = self.faces.setdefault(unit, {"seen": [], "icon": [], "role": None, "attr": None})
+            e["seen"], e["icon"] = e["seen"] or list(new["seen"]), list(new["icon"]) or e["icon"]
+            e["role"], e["attr"] = new.get("role") or e.get("role"), new.get("attr") or e.get("attr")
+        for unit in [u for u, e in self.faces.items() if not e["seen"] and not e["icon"]]:      # 只学到过认错的头像
+            del self.faces[unit]
+
+    def limit(self, units: Iterable[int]) -> None:
+        """只认这些人：这台电脑的国服数据库里有的。别的（提前收着的、国服还没出的）先不认，免得把谁认成一个国服不存在的角色。
+        比的时候他们照样参加：游戏里已经出了、数据库还没跟上的那几天，最像的是新来的人就当不认识，不会错认成长得像的老角色。"""
+        self.hidden = set(self.faces) - {int(u) for u in units}
 
     def save(self) -> None:
         if self.path is None or not self.dirty:
@@ -68,7 +102,7 @@ class FaceBook:
         self.dirty = False
 
     def best(self, fp: np.ndarray | None) -> tuple[int | None, float, float]:
-        """最像的是谁：(编号, 相似度, 第二像的另一个角色的相似度)。"""
+        """最像的是谁：(编号, 相似度, 第二像的另一个角色的相似度)。先收着的人也在里面。"""
         top: tuple[int | None, float] = (None, 0.0)
         second = 0.0
         if fp is None:
@@ -84,7 +118,7 @@ class FaceBook:
     def identify(self, fp: np.ndarray | None, role: str | None = None, attr: str | None = None) -> tuple[int | None, float]:
         """这张头像是谁（角色编号）。给了卡片上认出的职能 / 属性时再核对一遍：和记的对不上就当不认识。"""
         unit, score, _second = self.best(fp)
-        if unit is None or score < SAME:
+        if unit is None or score < SAME or unit in self.hidden:
             return None, score
         e = self.faces[unit]
         if (role and e.get("role") and role != e["role"]) or (attr and e.get("attr") and attr != e["attr"]):
@@ -114,4 +148,5 @@ class FaceBook:
         self.dirty = True
 
     def known(self) -> set[int]:
-        return set(self.faces)
+        """认得出的人（先收着的不算）。"""
+        return set(self.faces) - self.hidden

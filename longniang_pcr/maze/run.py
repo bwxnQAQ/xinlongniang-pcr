@@ -348,9 +348,10 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     faces = FaceBook(paths.PROJECT_ROOT / "data" / "learned" / "faces.json", seed=paths.PROJECT_ROOT / "data" / "faces.json")
     try:
         judge.start()
+        faces.limit(u.id for u in judge.gd.units.values() if u.playable or u.id in judge.gd.npc)      # 国服数据库里还没有的先不认，更新了自己启用
         log.say(f"  判断模块准备好了：账号 {len(account.units)} 个角色（{account.source}，{account.updated}），游戏资料认识 {len(judge.units)} 个角色、"
                 f"{len(judge.relics)} 件遗物，难度 {judge.difficulty}。"
-                f"头像库认识 {len(faces.known())} 个角色；读字的组件：{'可用' if ocr.available() else '没装好（名字读不了，只靠头像认）'}。")
+                f"头像库认识 {len(faces.known())} 个角色{f'（另有 {len(faces.hidden)} 个国服数据里还没有，先不认）' if faces.hidden else ''}；读字的组件：{'可用' if ocr.available() else '没装好（名字读不了，只靠头像认）'}。")
         dk = CA.disk_report(sim.cache.path)
         if dk.get("low"):
             log.say("  ! " + CA.disk_text(dk, sim.cache.cap))

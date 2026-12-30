@@ -247,6 +247,7 @@ def main() -> int:
     code = 0
     dev = watcher = None
     faces = FaceBook(paths.PROJECT_ROOT / "data" / "learned" / "faces.json", seed=paths.PROJECT_ROOT / "data" / "faces.json")
+    faces.limit(scan.load_units(gd))              # 国服数据库里还没有的角色（提前收着头像的）先不认
     record = mode in ("full", "units", "continue") and not quick and limit >= scan.MAX_CHARS     # 试几个 / 只读等级的不记进度
     touched = [mode == "continue"]               # 进度文件这一次动过没有（动过才在停下时记原因、提「继续扫描」）
 
