@@ -22,7 +22,7 @@ from longniang_pcr.maze import guilds as GD
 from longniang_pcr.ops import hands as HD
 from longniang_pcr.ui import notify as NT
 from longniang_pcr import sizes as SZ
-from longniang_pcr.ops.device.device import Device, DeviceError
+from longniang_pcr.ops.device.device import Device, DeviceError, GameUnclear
 from longniang_pcr.ops.faces import FaceBook
 from longniang_pcr.ops.human import LATE_MS, Human, HumanParams
 from longniang_pcr.ops import perf as PF
@@ -281,12 +281,13 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     try:
         dev = Device.open(log)
     except DeviceError as e:
-        log.say(f"  × 连不上模拟器：{e}")
+        log.say(f"  × {'' if isinstance(e, GameUnclear) else '连不上模拟器：'}{e}")
         sim.close()
         log.close()
         return 1
     d = dev.describe()
-    log.say(f"  已连接 {d['serial']}（{d['size'][0]}×{d['size'][1]}），截图：{d['screenshot']}，触摸：{d['touch']}")
+    for line in dev.hello():
+        log.say(line)
     log.event("device", **d)
     if not dev.can_touch:
         log.say("  × MuMu 的触摸接口没连上，这一项做不了（工具只用这个接口点，不用别的办法）。")

@@ -282,7 +282,8 @@ def main() -> int:
         log.say(f"  国服数据（{gd.version}）里玩家能拥有的角色有 {len(units)} 个。")
         dev = Device.open(log)
         d = dev.describe()
-        log.say(f"  已连接 {d['serial']}（{d['size'][0]}×{d['size'][1]}），截图：{d['screenshot']}，触摸：{d['touch']}")
+        for line in dev.hello():
+            log.say(line)
         log.event("device", **d)
         if not dev.can_touch:
             raise Halt("MuMu 的触摸接口没连上，这一项做不了")

@@ -13,16 +13,22 @@ from typing import Any, Protocol
 import numpy as np
 
 from longniang_pcr.ops.device import discover
-from longniang_pcr.ops.device.nemu_ipc import NemuError
+from longniang_pcr.ops.device.nemu_ipc import NemuError, call_with_timeout
 
 
 UP_TRIES = 2                 # 抬手最多发几次（第一次没成功就补发）
 CAPTURE_TIMEOUT = 5.0        # MuMu 接口截一张图最多等这么久
 BACK_TO_MUMU_S = 60.0        # 截图退到 ADB 以后，隔这么久试一次 MuMu 接口，好了就换回来（ADB 截图慢）
+FOLLOW_S = 120.0             # 重新启动游戏以后，这么久之内盯着它换没换画面（Device._follow_game）
+FOLLOW_EVERY = 1.0           # 隔这么久问一次
 
 
 class DeviceError(RuntimeError):
     pass
+
+
+class GameUnclear(DeviceError):
+    """模拟器连得上，但里面装了好几个公主连结，定不下来用哪个。"""
 
 
 class DeviceLike(Protocol):
@@ -70,6 +76,9 @@ class Device:
         self._adb_since: float | None = None       # 截图从什么时候起退到了 ADB（None = 没退）
         self._adb_tried = 0.0                      # 上次试着换回 MuMu 接口的时间
         self.nemu_log: list[dict[str, Any]] = []   # MuMu 接口没连上时，每一次试的结果
+        self._away = bool(getattr(nemu, "away", False))    # 不知道游戏在哪个画面上（_follow_game）
+        self._follow_until = 0.0                   # 刚重新启动过游戏：到这个时间为止盯着它换没换画面
+        self._follow_at = 0.0                      # 下一次最早什么时候问
 
     # ---- 连接 ----
     @classmethod
@@ -80,6 +89,14 @@ class Device:
         except discover.DiscoverError as e:
             raise DeviceError(str(e)) from e
         nemu = discover.open_nemu(t, rep)
+        if nemu is None:
+            discover.choose_game(t, None)
+        if t.unclear:                                    # 装了好几个公主连结，定不下来用哪个
+            if log is not None:
+                log.event("game_unclear", **t.choice)
+            if nemu is not None:
+                nemu.disconnect()
+            raise GameUnclear(t.unclear)
         grab = discover.Grabber(t, nemu)
         if not grab.pick(rep):
             raise DeviceError("截不到模拟器的画面（MuMu 接口和 ADB 都试过了）。先跑一次“连接测试”看看哪里不对。")
@@ -97,16 +114,58 @@ class Device:
         d = {"serial": self.target.serial, "index": self.target.index, "android": self.target.android,
              "size": list(self.size), "screenshot": self.grabber.name,
              "touch": "MuMu 接口" if self.can_touch else "无", "game": self.target.game,
+             "server": discover.server_name(self.target.game), "display": getattr(self.nemu, "display_id", None),
              "mumu": getattr(getattr(self.target, "install", None), "version", "") or ""}
         if self.nemu_log:
             d["nemu_log"] = self.nemu_log
+        if self.target.choice:
+            d["choice"] = self.target.choice
         return d
+
+    def hello(self) -> list[str]:
+        """连上以后写进运行记录的话：连的是哪台、怎么截图和点、操作的是哪个服。"""
+        d = self.describe()
+        out = [f"  已连接 {d['serial']}（{d['size'][0]}×{d['size'][1]}），截图：{d['screenshot']}，触摸：{d['touch']}，游戏：{d['server']}"]
+        if d.get("choice"):
+            mine = d["choice"]["installed"]
+            out.append(f"  这个模拟器里装了 {len(mine)} 个公主连结（{'、'.join(map(discover.server_name, mine))}），这次操作的是正在打开的{d['server']}。")
+        return out
+
+    # ---- 游戏在哪个画面上 ----
+    def _follow_game(self) -> None:
+        """MuMu 开着后台保活时，每个应用各有一个画面，编号各不相同；游戏关掉再开，编号会换（MuMu 接口的说明：应用重新启动以后要重新问一次）。
+        不知道游戏在哪、或者刚重新启动过它：隔一秒问一次，换了就跟过去。保活关着时只有一个画面，问到的总是 0，什么都不变。"""
+        now = time.time()
+        if self.nemu is None or not self.target.game or now < self._follow_at or not (self._away or now < self._follow_until):
+            return
+        if self._cap_thread is not None and self._cap_thread.is_alive():      # 接口还卡着，别往里塞
+            return
+        self._follow_at = now + FOLLOW_EVERY
+        try:
+            did = self.nemu.get_display_id(self.target.game)
+        except Exception:  # noqa: BLE001
+            self._follow_at = time.time() + BACK_TO_MUMU_S
+            return
+        if did is None:                                  # 这一版接口问不了
+            self._away = False
+        if did is None or did < 0 or (did == 0 and self.nemu.display_id > 0):      # 还没开起来（0 是桌面）
+            return
+        self._away = False
+        if did != self.nemu.display_id:
+            self.nemu.show(did)
+            try:
+                self.size = call_with_timeout(self.nemu.resolution, CAPTURE_TIMEOUT)
+            except Exception:  # noqa: BLE001 —— 读不到就照原来的，截图那边会再试
+                pass
+            self._adb_tried = 0.0                        # 退到 ADB 了的话，马上换回来试
+            self.notes.append(f"游戏换到了 MuMu 的另一个画面（编号 {did}），跟过去。")
 
     # ---- 截图 ----
     def screenshot(self) -> np.ndarray:
         """截一张图。MuMu 接口连着三次截不到（超过 5 秒没返回、截出来是空的）：当场换成 ADB 截图接着走
         （以前要连着失败两回才换，第一回失败运行就结束了——2026-12-08 排查包 155723）。
         退到 ADB 以后每过一分钟试一次 MuMu 接口，好了就换回来。ADB 也截不到才抛 DeviceError（运行器那边还会等一会儿再试，见 Runner.look）。"""
+        self._follow_game()
         self._back_to_mumu()
         img, last = self._tries(3)
         if img is not None:
@@ -170,6 +229,7 @@ class Device:
         if not self.grabber.pick(None):
             return False
         self._adb_since = self._adb_tried = time.time()
+        self._away = True                                # 也可能是游戏关了、它的画面没了：重新开起来以后跟过去
         self.notes.append(f"MuMu 接口截图连着 3 次没成（{type(why).__name__}: {why}），换成 ADB 截图（{self.grabber.name}，慢一些）接着走；"
                           f"每过 {BACK_TO_MUMU_S:.0f} 秒试一次 MuMu 接口，好了就换回来。")
         return True
@@ -280,14 +340,20 @@ class Device:
 
     # ---- 游戏还在不在前台（闪退恢复用）：只问系统“现在最前面是哪个应用”、启动游戏，不碰游戏本身 ----
     def foreground(self) -> str | None:
-        """现在在最前面的应用的包名（用 ADB 问安卓系统）。问不到返回 None。"""
-        import re
+        """现在在最前面的应用的包名（用 ADB 问安卓系统）。问不到返回 None。
+        后台保活开着、游戏在它自己的画面上：就当它在最前面（MuMu 里切去看别的应用、别的服，不影响它）。"""
+        game = self.target.game
+        if self.nemu is not None and game and self.nemu.display_id > 0:
+            try:
+                if (self.nemu.get_display_id(game) or -1) > 0:
+                    return game
+            except Exception:  # noqa: BLE001
+                pass
         try:
             out = self.target.adb.shell("dumpsys activity activities | grep -E 'ResumedActivity'", 8.0)
         except Exception:  # noqa: BLE001
             return None
-        m = re.search(r"\s([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/", out or "")
-        return m.group(1) if m else None
+        return discover.front_of(out).split("/", 1)[0] or None
 
     def launch_game(self, restart: bool = False) -> bool:
         """启动游戏（和在桌面上点一下图标一样）。restart = 先把它彻底关掉再开（卡死时用）。发出去了返回 True。"""
@@ -299,6 +365,7 @@ class Device:
                 self.target.adb.shell(f"am force-stop {pkg}", 10.0)
                 time.sleep(1.0)
             self.target.adb.shell(f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1", 15.0)
+            self._follow_until = time.time() + FOLLOW_S
             return True
         except Exception:  # noqa: BLE001
             return False

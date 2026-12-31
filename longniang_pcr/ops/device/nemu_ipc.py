@@ -120,6 +120,7 @@ class NemuIpc:
         self.folder: str | None = None
         self.index: int | None = None
         self.display_id = 0
+        self.away = False               # 后台保活开着、连上的时候游戏还没开着（它的画面还不存在）
         self.width = 0
         self.height = 0
         self._buf: Any = None
@@ -209,6 +210,10 @@ class NemuIpc:
         if not self.has("nemu_get_display_id"):
             return None
         return int(call_with_timeout(self.lib.nemu_get_display_id, 10.0, self.handle, package.encode("utf-8"), app_index))
+
+    def show(self, display_id: int) -> None:
+        """换到另一个画面：截图和触摸都用它。"""
+        self.display_id, self._buf = int(display_id), None
 
     # ---- 截图 ----
     def resolution(self) -> tuple[int, int]:

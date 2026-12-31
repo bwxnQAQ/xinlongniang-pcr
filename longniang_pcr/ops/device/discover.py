@@ -16,6 +16,13 @@ from longniang_pcr.ops.device.nemu_ipc import NemuIpc, call_with_timeout
 
 GAME_HINT = re.compile(r"priconne|princessconnect", re.I)
 DEFAULT_GAME = "com.bilibili.priconne"  # 公主连结国服（B 服）
+CN_GAME = re.compile(r"bilibili\.priconne", re.I)      # 国服的包：B 服，和各家渠道服
+SERVERS = {DEFAULT_GAME: "B 服", DEFAULT_GAME + ".aligames": "九游服", DEFAULT_GAME + ".huawei": "华为服", DEFAULT_GAME + ".mi": "小米服",
+           "com.tencent.tmgp.bilibili.priconne": "应用宝服"}
+
+
+def server_name(pkg: str | None) -> str:
+    return SERVERS.get(pkg or "") or (f"渠道服（{pkg}）" if pkg and CN_GAME.search(pkg) else pkg or "没找到公主连结")
 
 
 @dataclass
@@ -33,13 +40,20 @@ class Target:
     density: int = 0
     games: list[str] = field(default_factory=list)
     foreground: str = ""
+    picked: str = ""             # 装了好几个公主连结时，这次用哪个（choose_game 定的）
+    unclear: str = ""            # 装了好几个、定不下来：为什么、怎么办。Device.open 见到就停下
+    choice: dict[str, Any] = field(default_factory=dict)      # 选的依据，写进运行记录
+
+    @property
+    def mine(self) -> list[str]:
+        """装着的公主连结。有国服的就只看国服的。"""
+        return [g for g in self.games if CN_GAME.search(g)] or self.games
 
     @property
     def game(self) -> str | None:
-        for g in self.games:
-            if g == DEFAULT_GAME:
-                return g
-        return self.games[0] if self.games else None
+        if self.picked:
+            return self.picked
+        return DEFAULT_GAME if DEFAULT_GAME in self.mine else (self.mine[0] if self.mine else None)
 
     @property
     def main_wnd(self) -> int | None:
@@ -217,15 +231,49 @@ def _read_android(t: Target) -> None:
     t.foreground = foreground_app(a)
 
 
+def front_of(out: str) -> str:
+    """从 dumpsys 的「ResumedActivity」那几行里找出整台最前面的应用（包名/Activity）。
+    后台保活开着时每个画面各有一行 topResumedActivity，整台的最前面是单独一行「ResumedActivity:」：有这一行就用它。"""
+    hits = [(ln.strip().startswith("ResumedActivity"), m.group(1)) for ln in (out or "").splitlines()
+            if (m := re.search(r"u\d+\s+([\w.]+/[\w.$]+)", ln))]
+    return next((h for whole, h in hits if whole), hits[0][1] if hits else "")
+
+
 def foreground_app(adb: Adb) -> str:
     """当前在最前面的应用（包名/Activity）。"""
-    out = adb.shell("dumpsys activity activities | grep -E 'ResumedActivity'", 20.0)
-    m = re.search(r"u\d+\s+([\w.]+/[\w.$]+)", out)
-    if m:
-        return m.group(1)
+    front = front_of(adb.shell("dumpsys activity activities | grep -E 'ResumedActivity'", 20.0))
+    if front:
+        return front
     out = adb.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", 20.0)
     m = re.search(r"\s([\w.]+/[\w.$]+)[\s}]", out)
     return m.group(1) if m else ""
+
+
+def choose_game(t: Target, nemu: NemuIpc | None) -> None:
+    """一个模拟器里装了好几个公主连结（B 服、各家渠道服）时，用正在打开的那个（2026-12-31 用户定的）。
+    以前只要装着 B 服就永远用 B 服：开着渠道服去扫描，截到的是 MuMu 的桌面（排查包 165024）；B 服也开着的话，操作的就是 B 服的号。
+    · 后台保活开着：每个应用各有一个画面，编号大于 0；0 是桌面，没开着的问出来是负数。只开着一个就是它，开着几个用整台最前面的那个。
+    · 后台保活关着：只有一个画面，问谁都是 0，最前面的是谁就用谁。
+    · 一个都没开着，或者开着几个、最前面的又不是它们：不猜，停下来说清楚——猜错了用的是别的账号，门票也花在那边。"""
+    mine, t.picked, t.unclear, t.choice = t.mine, "", "", {}
+    if len(mine) <= 1:
+        return
+    front, where = t.foreground.split("/", 1)[0], {}
+    for g in mine if nemu is not None else []:
+        try:
+            where[g] = nemu.get_display_id(g)
+        except Exception as e:  # noqa: BLE001
+            where[g] = f"{type(e).__name__}: {e}"
+    own = [g for g, v in where.items() if isinstance(v, int) and v > 0]
+    if len(own) == 1:
+        t.picked = own[0]
+    elif front in (own or mine):
+        t.picked = front
+    else:
+        names = "、".join(server_name(g) for g in own or mine)
+        t.unclear = (f"这个模拟器里同时开着 {len(own)} 个公主连结（{names}），分不清该用哪个，怕用错账号，先停下。把不用的关掉，只留要用的那个，再开始" if own else
+                     f"这个模拟器里装了 {len(mine)} 个公主连结（{names}），现在哪个都没开在最前面，不知道该用哪个。先打开要用的那个，停到该停的画面，再开始")
+    t.choice = {"installed": mine, "front": front, "display": where, "picked": t.picked}
 
 
 # ---------------------------------------------------------------- MuMu 截图接口
@@ -266,12 +314,14 @@ def _try_nemu(t: Target, dll: Path, folder: Path, rec: dict[str, Any]) -> NemuIp
         rec["result"] = NOT_READY
         return None
     rec["handle"] = n.handle
+    choose_game(t, n)
     if t.game:
         try:
             did = n.get_display_id(t.game)
             rec["display_id_for_game"] = did
             if did is not None and did >= 0:
                 n.display_id = did
+            n.away = did is not None and did < 0          # 游戏还没开着：开了以后再跟过去（Device._follow_game）
         except Exception as e:  # noqa: BLE001
             rec["display_id_error"] = f"{type(e).__name__}: {e}"
     try:

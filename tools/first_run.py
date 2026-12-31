@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from longniang_pcr import config, paths  # noqa: E402
 from longniang_pcr.ops import afk as AFK, imgio, ocr  # noqa: E402
-from longniang_pcr.ops.device.device import Device, DeviceError  # noqa: E402
+from longniang_pcr.ops.device.device import Device, DeviceError, GameUnclear  # noqa: E402
 from longniang_pcr.ops.vision.pages import PageBook, to_norm  # noqa: E402
 from longniang_pcr.ui import console, notify as NT  # noqa: E402
 from longniang_pcr.ui.runlog import RunLog  # noqa: E402
@@ -81,6 +81,9 @@ def check_device(say: Any, log: RunLog) -> tuple[dict[str, Any], Any]:
     out: dict[str, Any] = {"connected": False}
     try:
         dev = Device.open(log)
+    except GameUnclear as e:
+        say(f"      × {e}。")
+        return out, None
     except DeviceError as e:
         say(f"      × 连不上模拟器：{e}")
         say("        先把 MuMu 模拟器和游戏开起来，再点一次「开始首次设置」。MuMu 的设置里要开着「ADB 调试 / 开发者选项里的 USB 调试」。")
@@ -91,7 +94,7 @@ def check_device(say: Any, log: RunLog) -> tuple[dict[str, Any], Any]:
         info = dev.describe()
         w, h = dev.size
         out.update(size=[w, h], screenshot=info.get("screenshot"), touch=info.get("touch"))
-        say(f"      ✓ 连上了：{info.get('serial')}，截图用{info.get('screenshot')}，触摸用{info.get('touch')}。")
+        say(f"      ✓ 连上了：{info.get('serial')}，截图用{info.get('screenshot')}，触摸用{info.get('touch')}，游戏是{info.get('server')}。")
         out["size_ok"] = (w, h) == WANT_SIZE
         say("      " + (f"✓ 分辨率 {w}×{h}。" if out["size_ok"] else
                         f"× 分辨率是 {w}×{h}，要 {WANT_SIZE[0]}×{WANT_SIZE[1]}：MuMu 右上角菜单 → 设置中心 → 显示 → 选 1920×1080（平板版 / 自定义都行），重启模拟器。"))
