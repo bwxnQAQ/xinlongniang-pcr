@@ -22,7 +22,11 @@ EXE_NAMES = ("PCRCalculatorServer.exe", "PCRCalculatorServer")
 # 模拟程序日志里写着这次用的数据版本（日服角色、日服首领、国服）。有缓存时写「manifest version X loaded from cache」；
 # 第一次启动、数据要现下时写的是「asset manager load cache failed for manifest version X」（接着下载）。两种都认。
 # （2026-12-04：以前只认前一种，新电脑第一次装 PCRCalculator 读不出国服数据版本、找不到数据库，必失败，第二次才过。）
-VERSION_LINE = re.compile(r"manifest version (\d+)")
+VERSION_LINE = re.compile(r"(?:manifest version |重新下载无法读取的(?:国服)?资源清单\s*)(\d+)")
+# 2.12.0（2026-12-31 的预发布版）改了：清单从缓存读到了还写「manifest version X loaded from cache」，要现下的一个字都不写。
+# 第一次加载某一版数据时就只剩打开数据库的那两行认得出版本（2.11.1 也写）：「未找到prod202612311512.db，将自动下载……」「使用数据库来源 prod202612311512.db: …」，
+# 国服的前面是 prod，日服的是 jp。只认前一种的话，全新安装的人第一次启动必失败，国服每次更新后第一次打开用的都是旧资料。
+DB_LINE = re.compile(r"(?:未找到|使用数据库来源\s*)(?:prod|jp)(\d+)\.db")
 GIVE_UP_EVERY = 2.0           # 等模拟程序启动的时候，隔这么久看一次它是不是已经走不下去了
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -173,15 +177,16 @@ class Server:
         return ""
 
     def data_versions(self) -> list[str]:
-        """日志里写着这次加载了哪几版数据（日服角色、日服首领、国服），按出现的先后；同一版写了几次只算一次。"""
+        """日志里写着这次加载了哪几版数据（日服角色、日服首领、国服），按出现的先后；同一版写了几次只算一次（见 VERSION_LINE、DB_LINE）。"""
         try:
             text = read_log(self.log_file)
         except OSError:
             return []
         out: list[str] = []
-        for v in VERSION_LINE.findall(text):
-            if v not in out:
-                out.append(v)
+        for line in text.splitlines():
+            m = VERSION_LINE.search(line) or DB_LINE.search(line)
+            if m and m.group(1) not in out:
+                out.append(m.group(1))
         return out
 
 

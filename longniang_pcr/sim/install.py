@@ -3,14 +3,16 @@
 - 下载：从它在 GitHub 的官方发布页（cc004/PCRCalculator）下 Windows 完整包（约 142 MB），只取出里面的 server 文件夹，
   放进新龙娘pcr 自己的运行目录（%LOCALAPPDATA%\\xinlongniang-pcr\\pcrcalc\\versions\\<版本>）。下载前界面上写明来源、大小、
   它的许可证和源码地址，你同意了才下。下来的程序原样使用，不改、不重新打包。
-- 检查新版：每天最多问一次 GitHub。有新版只提示，你点「同步」才下载。
-- 同步：下到新文件夹，跑一遍体检，通过了才换过去；旧版留着，不通过就继续用旧版。
+- 检查新版：只认正式发布的（GitHub 上标成预发布的不算）。
+- 同步：在后台下到新文件夹（不耽误用原来的），跑一遍体检，通过了才换过去；旧版留着，不通过就继续用旧版，这一版过一阵再试（见 sync_failed）。
+  换过去以后第一次热身还没做完就出了问题（起不来、中途退出、卡住），自动退回旧版（见 roll_back）。
 - 体检：一组固定的战斗请求，看接口还能不能用、返回的字段还在不在、结果和上一版比变没变（变了不算故障，说明它的算法或数据更新了）。
 - 本地导入（2026-12-06）：连不上 GitHub、手里已经有包的，把同一个 Windows 完整包（或者解压出来的文件夹）放进程序文件夹里的「导入」，
   取出、体检、通过了才用，和下载的一样；包从哪来写在「来源.txt」里。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -28,6 +30,9 @@ from longniang_pcr import sizes as SZ
 REPO = "cc004/PCRCalculator"
 SOURCE_URL = f"https://github.com/{REPO}"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+# 它同时出两条线：国服的 2.x 和日服的 3.x（2026-12-31 的 v3.0.1，发布标题写的是「v3.0.1-jp」，标签和包名里没有 jp，里面没有国服的数据）。
+# 日服那条线的版本号比国服的大，哪天它出了正式版，照「最新的正式版」换过去就用不了了
+JP_LINE = re.compile(r"(?:^|[-_ .])jp(?:$|[-_ .])|日服", re.I)
 LICENSE_URL = SOURCE_URL + "/blob/{tag}/LICENSE"
 LICENSE_RAW = f"https://raw.githubusercontent.com/{REPO}" + "/{tag}/LICENSE"
 # 模拟程序第一次自己下载游戏数据库时，要用这张对照表把表名还原（「反哈希」）。它只在启动目录下的这个位置找；
@@ -48,6 +53,7 @@ class Release:
     asset_url: str
     size: int
     published: str = ""
+    sha256: str = ""            # GitHub 给的校验值（没给是空的）：下完对一遍，接着下的那种尤其要对
 
     @property
     def version(self) -> str:
@@ -75,6 +81,15 @@ def _write(path: Path, d: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _jot(path: Path, d: dict[str, Any]) -> bool:
+    """记一笔；记不下来（硬盘满了、文件被占着）就算了，不能因为这个卡在半路。"""
+    try:
+        _write(path, d)
+        return True
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------- 本机装了哪一份
 def current() -> dict[str, Any]:
     """首次设置下载的、正在用的那一份：{"tag", "server_dir"}；没有就是空的。"""
@@ -82,8 +97,106 @@ def current() -> dict[str, Any]:
     return d if d.get("server_dir") and Path(d["server_dir"]).is_dir() else {}
 
 
-def set_current(tag: str, server_dir: Path) -> None:
-    _write(home() / "current.json", {"tag": tag, "server_dir": str(server_dir), "since": time.strftime("%Y-%m-%d %H:%M:%S")})
+def set_current(tag: str, server_dir: Path, prev: dict[str, Any] | None = None) -> None:
+    """以后用这一份。prev：换新版时原来用的那一份 {"tag", "server_dir"}——新版第一次热身做完以前出了问题，就退回它（见 prove、roll_back）。"""
+    d = {"tag": tag, "server_dir": str(server_dir), "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if prev and prev.get("server_dir") and Path(prev["server_dir"]) != Path(server_dir):
+        d.update(prev={"tag": str(prev.get("tag") or ""), "server_dir": str(prev["server_dir"])}, proven=False)
+    _write(home() / "current.json", d)
+
+
+def fallback(old_dir: str) -> dict[str, str] | None:
+    """换新版的时候，不行了退回哪一份：现在用的那一份；它自己也还没热身做完过（换上又碰到更新的版本），就用它记着的上一份。"""
+    if not old_dir:
+        return None
+    if on_trial():
+        return dict(current()["prev"])
+    v = version_of(old_dir)
+    return {"tag": "v" + v if v else "", "server_dir": str(old_dir)}
+
+
+def on_trial() -> bool:
+    """正在用的是刚换上的新版，第一次热身还没做完过，旧的那一份也还在。"""
+    from longniang_pcr.sim.server import find_exe
+    d = current()
+    p = d.get("prev") or {}
+    return d.get("proven") is False and bool(p.get("server_dir")) and find_exe(p["server_dir"]) is not None
+
+
+TRIALS = 3                      # 换上以后热身开始过这么多次、一次也没做完（每次都关了窗口，或者电脑死机、重启了）：也退回去
+
+
+def trial_begin() -> int:
+    """刚换上的新版又要开始热身了：返回这是第几次（不在试用期返回 0）。先记下再热身：热到一半电脑死机了，下次打开也数得到。"""
+    if not on_trial():
+        return 0
+    d = current()
+    d["warmups"] = int(d.get("warmups") or 0) + 1
+    _jot(home() / "current.json", d)
+    return d["warmups"]
+
+
+def prove() -> None:
+    """刚换上的新版热身做完了：能用，以后出问题不再往回退。"""
+    d = current()
+    if d.get("proven") is False:
+        _jot(home() / "current.json", dict(d, proven=True))
+    sync_done()
+
+
+def roll_back() -> dict[str, str]:
+    """刚换上的新版不行：退回原来的那一份。返回 {"bad": 不行的版本, "tag", "server_dir": 退回的}；没有可退的、或者记不下来，返回空的。"""
+    if not on_trial():
+        return {}
+    d = current()
+    p = d["prev"]
+    try:
+        set_current(p["tag"], Path(p["server_dir"]))
+    except OSError:
+        return {}
+    return {"bad": str(d.get("tag") or ""), "tag": p["tag"], "server_dir": p["server_dir"]}
+
+
+# ---------------------------------------------------------------- 换某一版没换成：记下来，别每次打开都再试一遍
+# 每试一次要关掉原来的、等新版启动（连不上日服的话要等上几分钟），这段时间什么都做不了。玩家每次打开都来一遍，就和卡死了一样（2027-01-02 用户要的）
+SYNC_FILE = "sync.json"
+SYNC_WAITS = (24 * 3600.0, 72 * 3600.0)        # 第 1、2 次没换成以后隔多久再自动试；第 3 次起不再自动试（新龙娘pcr 更新了、或者它又出了新版再说）
+
+
+def _sync_note(tag: str, why: str, more: int) -> None:
+    from longniang_pcr import __version__
+    d = _read(home() / SYNC_FILE)
+    n = int(d.get("n") or 0) if d.get("tag") == tag and d.get("tool") == __version__ else 0
+    _jot(home() / SYNC_FILE, {"tag": tag, "tool": __version__, "n": max(1, n + more), "why": why, "at": time.time(),
+                              "when": time.strftime("%Y-%m-%d %H:%M:%S")})
+
+
+def sync_begin(tag: str) -> None:
+    """要开始换这一版了（关掉原来的之前记）：换到一半窗口关了、电脑死机了，下次打开也不会马上又来一遍。换成、第一次热身也做完了才擦掉（见 prove）。"""
+    _sync_note(tag, "上次换到一半停了", 1)
+
+
+def sync_failed(tag: str, why: str) -> None:
+    """这一次没换成（或者换上又退回来了）：为什么。"""
+    _sync_note(tag, why, 0)
+
+
+def sync_hold(tag: str, now: float | None = None) -> str:
+    """这一版上次没换成、还没到再自动试的时候：返回上次为什么没换成；可以试返回空串。"""
+    from longniang_pcr import __version__
+    d = _read(home() / SYNC_FILE)
+    if d.get("tag") != tag or d.get("tool") != __version__:
+        return ""
+    n, at = int(d.get("n") or 0), float(d.get("at") or 0)
+    wait = SYNC_WAITS[n - 1] if 1 <= n <= len(SYNC_WAITS) else float("inf")
+    return str(d.get("why") or "上次没换成") if 0 <= (time.time() if now is None else now) - at < wait else ""
+
+
+def sync_done() -> None:
+    try:
+        (home() / SYNC_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def server_dir(cfg: dict[str, Any]) -> str:
@@ -114,23 +227,40 @@ def newer(a: str, b: str) -> bool:
 
 
 # ---------------------------------------------------------------- 问 GitHub
+def _open(req: urllib.request.Request, timeout: float) -> Any:
+    """每次都重新看一遍现在的代理设置。urllib 自己的 urlopen 只在第一次用的时候看一眼：界面开着以后才打开代理、再点一次的人，走的还是没开代理时的路
+    （2027-01-02 在你电脑上拿 2.12.0 试的时候查到的）。"""
+    return urllib.request.build_opener().open(req, timeout=timeout)      # noqa: S310  只连 GitHub
+
+
 def _get(url: str, timeout: float) -> bytes:
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=timeout) as r:      # noqa: S310  只连 GitHub
+    with _open(urllib.request.Request(url, headers=UA), timeout) as r:
         return r.read()
 
 
-def latest_release(api: str = API_LATEST, timeout: float = 15.0) -> Release:
-    """GitHub 上最新的正式版（不算预发布）和它的 Windows 包。"""
+def _is_jp(d: dict[str, Any]) -> bool:
+    return bool(JP_LINE.search(str(d.get("name") or "")) or JP_LINE.search(str(d.get("tag_name") or "")))
+
+
+def latest_release(api: str = "", timeout: float = 15.0) -> Release:
+    """GitHub 上最新的正式版（不算预发布，也不算日服那条线，见 JP_LINE）和它的 Windows 包。api 不给就是 API_LATEST。"""
+    api = api or API_LATEST
     d = json.loads(_get(api, timeout))
+    if _is_jp(d):                                  # 最新的正式版是日服那条线的：往前找国服的最新一版
+        rows = json.loads(_get(api.removesuffix("/latest") + "?per_page=50", timeout))
+        good = [r for r in rows if not r.get("prerelease") and not r.get("draft") and not _is_jp(r)]
+        if not good:
+            raise ValueError("最近的版本都是日服的")
+        d = max(good, key=lambda r: _version_key(str(r.get("tag_name") or "")))
     for a in d.get("assets") or []:
         if ASSET.search(str(a.get("name", ""))):
+            digest = str(a.get("digest") or "")
             return Release(str(d.get("tag_name", "")), str(a["name"]), str(a["browser_download_url"]), int(a.get("size") or 0),
-                           str(d.get("published_at") or ""))
+                           str(d.get("published_at") or ""), digest[7:].lower() if digest.startswith("sha256:") else "")
     raise ValueError(f"最新版 {d.get('tag_name')} 里没有 Windows 的包")
 
 
-def check_update(cfg: dict[str, Any], force: bool = False, api: str = API_LATEST) -> dict[str, Any]:
+def check_update(cfg: dict[str, Any], force: bool = False, api: str = "") -> dict[str, Any]:
     """有没有比本机这一份新的版本。每天最多问一次（force 时不管）。返回 {have, latest, newer, release, checked, error}。"""
     have = version_of(server_dir(cfg))
     memo = _read(home() / "update_check.json")
@@ -140,7 +270,7 @@ def check_update(cfg: dict[str, Any], force: bool = False, api: str = API_LATEST
                 "checked": memo.get("checked", ""), "error": ""}
     try:
         rel = latest_release(api)
-    except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, urllib.error.URLError) as e:
         return {"have": have, "latest": memo.get("latest", ""), "newer": False, "release": memo.get("release"),
                 "checked": memo.get("checked", ""), "error": f"没查成：{e}"}
     checked = time.strftime("%Y-%m-%d %H:%M")
@@ -163,28 +293,62 @@ def fetch_license(tag: str, timeout: float = 15.0) -> str:
 # ---------------------------------------------------------------- 下载和取出
 def download(rel: Release, progress: Callable[[int, int], None] | None = None, stop: Callable[[], bool] | None = None,
              timeout: float = 60.0) -> Path:
-    """下载 Windows 完整包到临时文件夹。大小对不上、被叫停都算失败（抛 OSError）。"""
+    """下载 Windows 完整包到临时文件夹。下到一半断了、关掉了，下次接着下（国内连 GitHub 慢，从头来的话永远下不完）。
+    大小、校验值对不上就扔掉重来；这两种和被叫停都算失败（抛 OSError）。"""
     dest = paths.tmp_dir() / f"pcrcalc_{rel.version}.zip"
     part = dest.with_name(dest.name + ".part")
-    req = urllib.request.Request(rel.asset_url, headers={"User-Agent": UA["User-Agent"]})
-    got = 0
-    with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:    # noqa: S310
-        total = int(r.headers.get("Content-Length") or rel.size or 0)
-        while True:
-            if stop is not None and stop():
-                raise OSError("下载被叫停了")
-            chunk = r.read(1 << 16)
-            if not chunk:
-                break
-            f.write(chunk)
-            got += len(chunk)
-            if progress:
-                progress(got, total)
-    if rel.size and got != rel.size:
+    for old in paths.tmp_dir().glob("pcrcalc_*.zip.part"):      # 别的版本下到一半的：用不上了
+        if old != part:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass
+    have = part.stat().st_size if part.is_file() and rel.size else 0
+    if have >= (rel.size or 1):
         part.unlink(missing_ok=True)
+        have = 0
+    headers = {"User-Agent": UA["User-Agent"]}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    try:
+        r = _open(urllib.request.Request(rel.asset_url, headers=headers), timeout)
+    except urllib.error.HTTPError as e:
+        if not have or e.code != 416:                        # 416 = 它那边没有这么长：手里这半截不对，从头来
+            raise
+        part.unlink(missing_ok=True)
+        return download(rel, progress, stop, timeout)
+    with r:
+        on = have > 0 and r.status == 206                    # 服务器肯从中间接着给；不肯就从头来
+        got = have if on else 0
+        total = rel.size or int(r.headers.get("Content-Length") or 0)
+        with open(part, "ab" if on else "wb") as f:
+            while True:
+                if stop is not None and stop():
+                    raise OSError("下载被叫停了")
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if progress:
+                    progress(got, total)
+    if rel.size and got != rel.size:
+        if got > rel.size:
+            part.unlink(missing_ok=True)
         raise OSError(f"下载的大小不对（{got} 字节，应该是 {rel.size}）")
+    if rel.sha256 and _sha256(part) != rel.sha256:
+        part.unlink(missing_ok=True)
+        raise OSError("下载的内容不对（和 GitHub 上写的校验值对不上），不要了")
     part.replace(dest)
     return dest
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def extract_server(zip_path: Path, rel: Release, license_text: str = "") -> Path:
@@ -322,12 +486,13 @@ def recover(cfg: dict[str, Any]) -> dict[str, str]:
     if (cfg.get("sim") or {}).get("server_dir"):
         return {}
     passed = set((_read(home() / "health.json").get("results") or {}))
+    failed = _read(home() / SYNC_FILE).get("tag")          # 换上又退回来的那一版：有别的就不用它
     vers = home() / "versions"
-    best: tuple[tuple[int, ...], str, Path] | None = None
+    best: tuple[tuple[Any, ...], str, Path] | None = None
     for root in (sorted(vers.iterdir()) if vers.is_dir() else []):
         tag, folder = _tag_of(root), root / "server"
         if tag and tag in passed and find_exe(folder) is not None:
-            key = _version_key(tag)
+            key = (tag != failed, _version_key(tag))
             if best is None or key > best[0]:
                 best = (key, tag, folder)
     if best is None:
@@ -476,7 +641,7 @@ def ensure_rainbow(server: Path, tag: str, progress: Callable[[int, int], None] 
     got = 0
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:    # noqa: S310  只连 GitHub
+        with _open(req, timeout) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             while True:
                 chunk = r.read(1 << 16)
@@ -565,14 +730,17 @@ def _dump_health(sim: Any, gd: Any) -> str:
         return ""
 
 
-def health_check(sim: Any, tag: str) -> dict[str, Any]:
-    """对一个已经准备好的模拟程序跑体检。返回 {ok, changed, message, signature}；结果按版本记下来，下一版拿来比。"""
+HEALTH_LIMIT = 120.0           # 体检那一场最多等这么久（在现下资源的时间不算；它自己给一场最多 60 秒）
+
+
+def health_check(sim: Any, tag: str, stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """对一个已经准备好的模拟程序跑体检。返回 {ok, changed, message, signature}；结果按版本记下来，下一版拿来比。stop() 返回 True 就不等了。"""
     from longniang_pcr.sim.simulator import SimDown
     gd = sim.gamedata
     if gd is None:
         return {"ok": False, "changed": False, "message": "没有游戏资料，体检没法拼请求", "signature": []}
     try:
-        outs = sim.run(health_request(gd), health_account(gd), boss_hp=True, use_cache=False)
+        outs = sim.run(health_request(gd), health_account(gd), boss_hp=True, use_cache=False, watch=sim.patience(HEALTH_LIMIT, stop))
     except SimDown as e:
         return {"ok": False, "changed": False, "message": f"接口不能用：{e}", "signature": []}
     bad = [o for o in outs if not o.ok]

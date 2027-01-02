@@ -401,14 +401,15 @@ function simWhy(key){
 function firstLine(t){ return String(t || '').split('\n')[0]; }      // 原因的第一行是给人看的，后面几行是它自己的日志（悬停能看到全部）
 function simStatus(b){            // 没有在跑的功能、模拟程序又没好的时候，最上面那一栏写什么
   if (!b || !b.blocked) return null;
-  if (b.job === 'download' || b.job === 'sync' || b.job === 'import') return {cls: 'run', what: b.job === 'import' ? '正在导入模拟程序' : '正在下载模拟程序', doing: b.text + '，弄完才能操作'};
+  if (b.job === 'sync') return {cls: 'run', what: '正在换新版', doing: 'PCRCalculator 的新版：启动、试算一场，没问题才换过去，弄完才能操作。不想等就点下面「模拟」那一行'};
+  if (b.job === 'download' || b.job === 'import') return {cls: 'run', what: b.job === 'import' ? '正在导入模拟程序' : '正在下载模拟程序', doing: b.text + '，弄完才能操作'};
   if (b.missing) return {cls: 'ask', what: '还没有模拟程序',
                          doing: (b.reason && b.reason !== '还没有 PCRCalculator 的模拟程序' ? b.reason + '。' : '') + '先下载 PCRCalculator 的模拟程序才能用——点下面「模拟」那一行'};
   if (b.job === 'start' || b.state === '模拟正在准备')
     return {cls: 'run', what: '模拟正在准备', doing: 'PCRCalculator 在加载数据（' + (b.waited || 0) + ' 秒），好了以后热身，热完才能操作'};
   if (b.job === 'warm'){
     const w = b.warm || [0, 0];
-    return {cls: 'run', what: '正在热身', doing: '模拟程序在读角色和关卡的资源' + (w[1] ? '（' + w[0] + '/' + w[1] + ' 场）' : '') + '，热完才能操作'};
+    return {cls: 'run', what: '正在热身', doing: '模拟程序在读角色和关卡的资源' + (w[1] ? '（' + w[0] + '/' + w[1] + ' 场）' : '') + '，热完才能操作' + (b.trial ? '。这是 PCRCalculator 的新版第一次热身，不想等就点下面「模拟」那一行' : '')};
   }
   return {cls: 'bad', what: '没接模拟', doing: (firstLine(b.reason) || '模拟程序没接上') + '——点下面「模拟」那一行重新启动'};
 }
@@ -505,15 +506,25 @@ async function loadStats(){          // 统计：各公会的成绩、运行记�
 }
 
 // ---- 模拟：状态下面那一行（两个版本都有）和「模拟和账号」那一栏（只在开发版有） ----
-// 正式版没有那一栏：首次设置的下载、同步到新版、没接上时重启，都是点「模拟」那一行；开发版点那一行打开那一栏。
+// 正式版没有那一栏：首次设置的下载、换到新版（换到一半先不换）、没接上时重启，都是点「模拟」那一行；开发版点那一行打开那一栏。
 let simInfo = null, simBrief = null;
 function simAction(b){
   if (menu && menu.devmode) return 'open';
+  if (b && (b.job === 'sync' || (b.job === 'warm' && b.trial))) return 'cancel';      // 正在换新版，或者换上了、第一次热身还没做完
   if (!b || b.job) return '';
   if (b.missing) return 'download';
-  if (b.newer) return 'sync';
+  if (b.newer && !b.getting) return 'sync';
   if (b.state === '没接模拟') return 'restart';
   return '';
+}
+// PCRCalculator 有新版的时候说的那半句（2027-01-02：后台下载、下好再换，原来的照常用）。那一行很窄，只放短的；为什么先不换写在悬停说明和弹窗里
+function simNew(b, act){
+  if (!b.newer || b.missing || b.job === 'sync') return '';
+  const v = b.latest;
+  if (b.getting) return '新版 ' + v + ' 正在后台下载' + (b.getting[1] ? ' ' + b.getting[0] + '/' + b.getting[1] + ' MB' : '');
+  if (b.auto === 'ready') return '新版 ' + v + ' 下好了，下次打开时换';
+  if (b.hold) return '有新版 ' + v + '，这次先不换';
+  return '有新版 ' + v + (b.auto === 'on' ? '，等一下自动换' : act === 'sync' ? '，点这里换' : '');
 }
 function drawSimLine(b){
   if (!b) return;
@@ -525,11 +536,14 @@ function drawSimLine(b){
   if (b.missing && !b.job) t = '没接模拟：还没有 PCRCalculator 的模拟程序——' + (dev ? '在「模拟和账号」里下载' : '点这里下载或本地导入');
   else if (b.state === '没接模拟' && !b.job) t = '没接模拟：' + (firstLine(b.reason) || b.text) + (act === 'restart' ? '——点这里重新启动' : '');
   else t = '模拟：' + b.text;
-  if (b.newer && !b.missing && b.job !== 'sync') t += '（有新版 ' + b.latest + (b.auto === 'on' ? '，会自动同步' : act === 'sync' ? '，点这里同步' : '') + '）';
+  const full = t, news = simNew(b, act);
+  if (act === 'cancel') t = '模拟：' + (b.job === 'warm' ? '新版热身 ' + b.warm[0] + '/' + b.warm[1] + ' 场' : b.text) + '——点这里先不换';
+  if (news) t = (/，热身好了$/.test(t) ? '模拟：在' : t) + '（' + news + '）';
   if (b.low) t += '（' + b.low + '）';          // 缓存所在的盘快满了（2026-12-27）：详细的在悬停说明里
   $('simtxt').textContent = t;
   const si = (menu && menu.sim) || {};
-  $('simline').title = (b.reason ? b.reason + '\n' : '') + (b.disk ? b.disk + '\n' : '') + '战斗模拟由 PCRCalculator 提供' +
+  $('simline').title = (b.job === 'warm' && b.trial ? full + '\n' : '') + (news ? full + '\n' + news + (b.hold && !b.getting ? '：' + b.hold : '') + (act === 'sync' && b.auto !== 'ask' ? '。点一下可以现在换' : '') + '\n' : '') +
+    (b.reason ? b.reason + '\n' : '') + (b.disk ? b.disk + '\n' : '') + '战斗模拟由 PCRCalculator 提供' +
     (si.source ? '（' + si.source + '，许可证 ' + si.license_name + '）' : '') + '。新龙娘pcr 只通过它的接口调用，不改它的程序。';
   $('cn').textContent = b.cn ? '当前版本：国服 ' + b.cn : '';
   $('simsum').textContent = b.newer ? '有新版' : '';
@@ -584,6 +598,9 @@ async function simClick(){
   if (act === 'open') openSim();
   else if (act === 'download') simDownload(false);
   else if (act === 'sync') simSync();
+  else if (act === 'cancel' && await askBox((b.job === 'warm' ? 'PCRCalculator 的新版换上了，正在第一次热身：要补下一些战斗资源，网速慢的话会久一点。热完就能用，热到一半出了问题会自动退回原来的那一版。'
+      : '正在换上 PCRCalculator 的新版：要启动它（第一次要下游戏数据，一般几分钟）、试算一场，没问题才换过去。') +
+      '\n\n先不换，接着用原来的那一版吗？以后想换，点「模拟」那一行。')) api('/api/sim/cancel_sync', {});
   else if (act === 'restart' && await askBox('模拟程序没接上：' + (firstLine(b.reason) || b.text) + '\n\n重新启动它吗？（要等它加载、热身，一般一两分钟）')) simRestart();
 }
 function simRefresh(){ if (menu && menu.devmode && $('simcard').open) loadSim(); }
@@ -597,7 +614,9 @@ async function loadSim(){
   if (i.reason && i.state === '没接模拟') rows.push('<div class="warn">' + esc(i.reason) + '</div>');
   rows.push('<div>模拟程序：' + (i.folder ? esc(i.folder) + (i.version ? '（' + esc(i.version) + '）' : '') + (i.own ? '　你自己装的' : '　下载的') : '还没有') + '</div>');
   if (i.cn) rows.push('<div>国服数据：' + esc(i.cn) + '</div>');
-  if (u.newer) rows.push('<div class="warn">有新版 ' + esc(u.latest) + '（你现在是 ' + esc(u.have || '？') + '）<button onclick="simSync()">同步</button></div>');
+  if (i.job === 'sync' || (i.job === 'warm' && i.trial)) rows.push('<div class="warn">正在换上新版 <button onclick="api(\'/api/sim/cancel_sync\', {})">先不换</button></div>');
+  else if (u.newer) rows.push('<div class="warn">有新版 ' + esc(u.latest) + '（你现在是 ' + esc(u.have || '？') + '）' +
+    (i.getting ? '正在后台下载 ' + i.getting[0] + '/' + i.getting[1] + ' MB' : (i.hold ? '先不换：' + esc(i.hold) + '。' : '') + '<button onclick="simSync()">同步</button>') + '</div>');
   else if (u.error) rows.push('<div>新版：' + esc(u.error) + '</div>');
   else if (u.latest) rows.push('<div>新版：没有（GitHub 上最新是 ' + esc(u.latest) + '，' + esc(u.checked || '') + ' 查的）</div>');
   if (!i.folder || (!i.installed && !i.own)) rows.push('<div><button class="primary" onclick="simDownload()">下载 PCRCalculator 的模拟程序</button> <button onclick="simImport()">本地导入</button></div>');
@@ -615,17 +634,26 @@ async function loadSim(){
 async function simDownload(sync){
   const r = await api('/api/sim/release');
   const have = (simBrief && simBrief.have) || '';
-  const head = sync ? 'PCRCalculator 有新版本' + (r.ok ? ' ' + r.version : '') + (have ? '（现在是 ' + have + '）' : '') + '。\n\n'
+  const hold = (sync && simBrief && simBrief.hold) || '';
+  const head = sync ? 'PCRCalculator 有新版本' + (r.ok ? ' ' + r.version : '') + (have ? '（现在是 ' + have + '）' : '') + '。\n' +
+                      (hold ? '这次没有自动换：' + hold + '。\n' : '') + '\n'
                     : '首次设置：要先装好 PCRCalculator 的模拟程序（战斗都靠它算）。\n\n';
-  const pick = await pickBox(head + (r.ok ? '在线下载：从它在 GitHub 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB），下一步给你看许可证。'
+  if (sync && r.ok && r.ready && simBrief && simBrief.auto !== 'ask'){        // 后台已经下好了（许可证没变才会自己下）：问一句就换
+    if (!await askBox(head + '新版已经下好了，现在换上吗？\n\n要启动它、试算一场，没问题才换过去，接着热身。一般要几分钟，这段时间不能跑功能；不行就接着用原来的那一版。')) return;
+    const y = await api('/api/sim/sync', {});
+    if (!y.ok && y.msg) await tellBox(y.msg);
+    return;
+  }
+  const pick = await pickBox(head + (r.ok ? '在线下载：从它在 GitHub 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB' + (r.ready ? '，已经下好了' : '') + '），下一步给你看许可证。'
                                           : '现在连不上它在 GitHub 的发布页（' + (r.msg || '查不到') + '），在线下载用不了。') +
     '\n\n本地导入：连不上 GitHub、或者已经用浏览器下好了它的压缩包，选这个，下一步告诉你怎么做。', r.ok ? ['在线下载', '本地导入'] : ['本地导入']);
   if (pick < 0) return;
   if (!r.ok || pick === 1) return simImport(sync);
-  const text = (sync ? '同步到新版：' : '首次设置：') + '从 PCRCalculator 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB）\n' + r.url +
-    '\n\n只取出里面的 server 文件夹（模拟程序），原样使用，不改它。下好以后先体检，通过了才用' + (sync ? '；旧版留着，不通过就继续用旧版' : '') + '。' +
+  const text = (sync ? '换到新版：' : '首次设置：') + '从 PCRCalculator 的官方发布页下载 ' + r.asset + '（' + r.size_mb + ' MB' + (r.ready ? '，已经下好了' : '') + '）\n' + r.url +
+    '\n\n只取出里面的 server 文件夹（模拟程序），原样使用，不改它。下好以后先启动、试算一场，没问题才用' +
+    (sync ? '；旧版留着，不行就继续用旧版。' + (r.ready ? '' : '下载的时候原来的照常用。') + '换上的时候要等几分钟，这段时间不能跑功能' : '') + '。' +
     '\n\n源码：' + r.source + '\n许可证：' + r.license_name + '\n' + r.license_url + (r.license ? '\n\n—— 许可证原文 ——\n' + r.license : '') +
-    '\n\n同意许可证、开始下载吗？';
+    '\n\n同意许可证、' + (r.ready ? '现在换上' : '开始下载') + '吗？';
   if (!await askBox(text)) return;
   const x = await api(sync ? '/api/sim/sync' : '/api/sim/download', {});
   if (!x.ok && x.msg) await tellBox(x.msg);

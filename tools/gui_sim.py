@@ -3,7 +3,7 @@
 
 还管：首次设置时下载模拟程序（下载前在界面上写明来源、大小、许可证，同意要你自己点）、本地导入（连不上 GitHub、手里已经有包的，
 把包放进程序文件夹里的「导入」再点「开始导入」，2026-12-06 用户要的）、换成你自己装好的那一份、
-每次打开界面查一次有没有新版：有就自动同步（2026-12-05 用户定，不再弹窗问）——下新版 → 体检 → 通过了才换过去（旧版留着，不通过就继续用旧版）。
+每次打开界面查一次有没有新版：有就自动换（2026-12-05 用户定，不再弹窗问）——后台下新版 → 体检 → 通过了才换过去，旧版留着，不行就退回去（见 _sync）。
 新版的许可证和你同意过的那一份不一样、或者用的是你自己装的那一份时不自动换，照以前那样弹窗问。
 界面上：开发版有「模拟和账号」那一栏；正式版没有那一栏，只有状态下面「模拟」那一行——下载、同步、重启都是点那一行。
 """
@@ -25,13 +25,21 @@ from longniang_pcr.sim import install
 from longniang_pcr import sizes as SZ
 from longniang_pcr.sim.server import find_exe
 from longniang_pcr.sim.gamedata import update_mark
+from longniang_pcr.sim.netwatch import jp_reachable
 from longniang_pcr.sim.simulator import OFF, PREPARING, READY, SimDown, Simulator, cn_time_text
 
 class NotInstalled(Exception):
     """装模拟程序没成：原因已经写成给人看的话了。"""
 
 
-FETCHING = ("download", "sync", "import")       # 在下载 / 同步 / 导入模拟程序：这段时间功能都不能开、不能重启它
+class Cancelled(Exception):
+    """换新版换到一半，点了「先不换」。"""
+
+
+FETCHING = ("download", "sync", "import")       # 在下载 / 换新版 / 导入模拟程序：这段时间功能都不能开、不能重启它
+NO_JP = "换它要连日服的服务器，现在连不上，开着代理再打开一次就会换"
+HUNG_MAX = 8                                   # 刚换上的新版，第一次热身里有这么多场不是因为在下资源、就是算不完（一场要等满 60 秒）：这一版有毛病，退回去
+FAIL_SHARE = 0.1                               # 刚换上的新版，第一次热身里这么多成的战斗它说算不了（不是没下载成）：也退回去
 
 
 def install_trouble(e: BaseException, local: bool) -> str:
@@ -47,8 +55,9 @@ def install_trouble(e: BaseException, local: bool) -> str:
 
 class SimKeeper:
     def __init__(self, root: Path, note: Callable[[str], None] = print, busy: Callable[[], bool] = lambda: False,
-                 cfg_loader: Callable[[], dict] = config.load):
-        self.root, self._say, self.busy, self.cfg_loader = Path(root), note, busy, cfg_loader
+                 cfg_loader: Callable[[], dict] = config.load, jp_check: Callable[[], bool | None] = jp_reachable):
+        self.root, self._say, self.busy, self.cfg_loader, self.jp_check = Path(root), note, busy, cfg_loader, jp_check
+        self.idle_every = 5.0                      # 等没有功能在跑的时候，隔这么久看一次
         self.sim: Simulator | None = None
         self.lock = threading.RLock()
         self.phase = "还没启动"                    # 给界面看的一句话
@@ -63,7 +72,12 @@ class SimKeeper:
         self.job = ""                              # 正在做的事：start / warm / download / sync / import
         self.download = {"done": 0, "total": 0}
         self.update: dict[str, Any] = {}
-        self.auto = "pending"                      # 有新版时自动同步吗：pending 还没定 / on 自动同步 / ask 要弹窗问 / "" 没有新版
+        self.auto = "pending"                      # 有新版时自动同步吗：pending 还没定，别的见 auto_sync 的返回
+        self.getting: dict[str, Any] = {}          # 在后台下的新版：{"version", "done", "total"}（原来的照常用）；没在下是空的
+        self.hold = ""                             # 有新版、这次先不换：为什么
+        self.trial = False                         # 正在热身的是刚换上的新版，第一次热身还没做完过（这时候也能点「先不换」）
+        self._cancel = threading.Event()           # 换新版换到一半，点了「先不换」
+        self._drop = threading.Event()             # 后台在下新版，你又自己导入了一份：后台的不下了
         self.last_error = ""
         self._stop_warm = threading.Event()
         self._closing = threading.Event()
@@ -98,6 +112,20 @@ class SimKeeper:
             if self.job:
                 return
             self.job = "start"
+        bad = "启动到一半断了"
+        try:
+            bad = self._start_now()
+        finally:
+            with self.lock:
+                if self.job == "start":
+                    self.job = ""
+        if not bad:
+            self.warm_async()
+        elif not self.missing and not self._closing.is_set():
+            self._go_back("起不来：" + bad)
+
+    def _start_now(self) -> str:
+        """把现在该用的那一份开起来。准备好了返回空串；没开成返回一句话（出了什么事），细的写在 self.reason。"""
         try:
             cfg = self.cfg_loader()
             where = install.server_dir(cfg)
@@ -114,7 +142,7 @@ class SimKeeper:
                     self.missing = True
                     self.state, self.phase = OFF, "没接模拟：" + why
                     self.reason = why
-                    return
+                    return why
             self.missing = False
             self.state, self.phase, self.reason = PREPARING, "模拟正在准备", ""
             sim = Simulator(cfg, None)
@@ -122,17 +150,23 @@ class SimKeeper:
 
             def tick(w: float) -> None:
                 self.waited = w
-            ok = sim.start(tick=tick)
+            ok = sim.start(tick=tick, cancel=self._closing.is_set)
             self.waited = time.time() - t0
             with self.lock:
-                self.sim = sim
+                if not self._closing.is_set():
+                    self.sim = sim
+            if self._closing.is_set():           # 正在启动的时候窗口关了
+                sim.close()
+                self.state, self.phase = OFF, "已关闭"
+                return "窗口关了"
             if not ok:
                 self.state, self.phase, self.reason = OFF, "没接模拟", sim.status.reason
                 self.note(f"  没接模拟：{sim.status.reason}")
-                return
+                return reasons.gist(sim.status.reason) or "没说为什么"
             self.state, self.phase = READY, "在"
             self.note(f"  模拟程序准备好了：PCRCalculator {sim.status.version or '（版本认不出）'}，国服数据 {cn_time_text(sim.status.cn_version)}，"
                       f"加载用了 {sim.status.ready_seconds} 秒。")
+            return ""
         except Exception as e:  # noqa: BLE001 —— 启动出错：写明原因（界面上能看到），不要一直停在「正在准备」
             self.state, self.phase = OFF, "没接模拟"
             self.reason = self.last_error = reasons.of_error("模拟程序启动出错", e)
@@ -141,12 +175,7 @@ class SimKeeper:
                 (paths.logs_dir() / "模拟启动出错.log").write_text(time.strftime("%Y-%m-%d %H:%M:%S\n") + traceback.format_exc(), encoding="utf-8")
             except OSError:
                 pass
-            return
-        finally:
-            with self.lock:
-                if self.job == "start":
-                    self.job = ""
-        self.warm_async()
+            return reasons.gist(self.reason)
 
     def account(self) -> Account | None:
         try:
@@ -170,7 +199,25 @@ class SimKeeper:
     def _warm(self, sim: Simulator, acc: Account) -> None:
         self.warm_error, self.warm_net = "", ""
         logged = [time.time(), 0]
+        trial, bad = 0, ""                               # 刚换上的新版（第几次开始热身；0 = 不是）：热身做完才算它能用，没做完就出了问题退回原来的那一版
+
+        def halted() -> bool:
+            return self._stop_warm.is_set() or self._closing.is_set()
+
+        def give_up() -> str:                             # 新版的第一次热身要不要半路放弃：为什么；不用返回空串
+            if not trial:
+                return ""
+            if self._cancel.is_set():
+                return "热身到一半，你点了先不换"
+            n = sim.net.hung if sim.net is not None else 0
+            return f"热身里有 {n} 场战斗一直算不完" if n >= HUNG_MAX else ""
         try:
+            trial = install.trial_begin()
+            self._cancel.clear()
+            self.trial = trial > 0
+            if trial > install.TRIALS:
+                bad = f"开始热身 {install.TRIALS} 次都没做完"
+                return
             difficulty = int((self.cfg_loader().get("maze") or {}).get("difficulty", 5) or 5)
             t0 = time.time()
 
@@ -182,7 +229,9 @@ class SimKeeper:
                     if time.time() - logged[0] >= 60 and net.files != logged[1]:      # 模拟安装.log 里一分钟记一笔下载进度（排查用）
                         logged[:] = [time.time(), net.files]
                         self.log(f"  热身 {done}/{total} 场，{net.brief()}")
-            ok = sim.warm_up(acc, difficulty, progress=prog, stop=lambda: self._stop_warm.is_set() or self._closing.is_set())
+            ok = sim.warm_up(acc, difficulty, progress=prog, stop=lambda: halted() or bool(give_up()))
+            if not ok:
+                bad = give_up()
             if ok:
                 got = f"，这一次下载了 {sim.net.files} 个资源文件（{SZ.mb(sim.net.bytes)} MB）" if sim.net is not None and sim.net.files else ""
                 self.note(f"  模拟程序热身好了（{time.time() - t0:.0f} 秒{got}）。")
@@ -190,22 +239,44 @@ class SimKeeper:
                     self.note(f"  热身：{sim.warm_report.text()}")
                 if sim.warm_failed:
                     self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成：{reasons.of_warm(sim.net.why if sim.net else '')}不挡着用，真用到时模拟程序会再下。")
+                if trial:
+                    bad = self._cannot(sim)
+                    if not bad:
+                        install.prove()
             if sim.cache.error:                    # 模拟结果存不进缓存（盘满了之类）：热身照样做完，说一句为什么、怎么办
                 self.note("  ! " + sim.cache.error)
         except SimDown as e:                       # 模拟程序退出了、资源连着下不成、很久没动静：原因写在界面「模拟」那一行
-            self.warm_error = reasons.first(e)
-            self.last_error = f"热身没做完：{e}"
-            self.note("  ! " + self.last_error)
-            for line in reasons.lines(e):
-                self.note("    " + line)
+            if not halted():                       # 换新版、关窗口时把它关掉的：不是出了问题
+                bad = "热身没做完：" + reasons.gist(e)
+                self.warm_error = reasons.first(e)
+                self.last_error = f"热身没做完：{e}"
+                self.note("  ! " + self.last_error)
+                for line in reasons.lines(e):
+                    self.note("    " + line)
         except Exception as e:  # noqa: BLE001 —— 热身出错不影响别的：记一笔
+            bad = "热身出错"
             self.warm_error = reasons.of_exception(e)[0]
             self.last_error = reasons.of_error("热身出错", e)
             self.note("  ! " + self.last_error)
         finally:
+            back = bool(trial and bad and not halted())
+            self.trial = False
+            if back:
+                self.state = PREPARING             # 先挡住功能：马上要换回原来的那一版
             with self.lock:
                 if self.job == "warm":
                     self.job = ""
+            if back and not self._go_back(bad):
+                self.state = READY
+
+    @staticmethod
+    def _cannot(sim: Simulator) -> str:
+        """热身做完了，是不是有很多场它算不了（接口、数据对不上，这一版用不了）。没下下来的、等资源等满 60 秒的不算它的错。"""
+        net, rep = sim.net, sim.warm_report
+        if net is None or rep is None or not rep.battles or net.gave_up:
+            return ""
+        n = sim.warm_failed - (net.stuck_battles - net.hung)
+        return f"热身的 {rep.battles} 场战斗里有 {n} 场它算不了" if n > max(5.0, rep.battles * FAIL_SHARE) else ""
 
     def stop(self) -> None:
         self._closing.set()
@@ -247,15 +318,23 @@ class SimKeeper:
         ok, msg = self.restart()
         return ok, msg or f"换成了：{info.folder}"
 
+    def _known(self) -> "install.Release | None":
+        """这一次打开界面已经查到的新版（不用再问一次 GitHub：国内时通时不通，下好了却因为又问不到换不了就白下了）。没有返回 None。"""
+        d = (self.update or {}).get("release") or {}
+        if not (self.update or {}).get("newer") or not d.get("tag"):
+            return None
+        return install.Release(**{k: v for k, v in d.items() if k in install.Release.__dataclass_fields__})
+
     def release(self) -> dict[str, Any]:
         """下载前给界面看的：最新版的版本、大小、来源、许可证（原文从 GitHub 取，取不到就只给链接）。"""
         try:
-            rel = install.latest_release()
+            rel = self._known() or install.latest_release()
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": reasons.of_error("查不到 PCRCalculator 的发布页", e, reasons.of_network(e))}
         return {"ok": True, "tag": rel.tag, "version": rel.version, "asset": rel.asset_name, "size_mb": SZ.mb(rel.size, 1),
                 "url": rel.asset_url, "source": install.SOURCE_URL, "license_name": install.LICENSE_NAME,
-                "license_url": install.LICENSE_URL.format(tag=rel.tag), "license": install.fetch_license(rel.tag)[:20000]}
+                "license_url": install.LICENSE_URL.format(tag=rel.tag), "license": install.fetch_license(rel.tag)[:20000],
+                "ready": install.extracted(rel) is not None}
 
     def _close_sim(self) -> None:
         self._stop_warm.set()
@@ -299,26 +378,30 @@ class SimKeeper:
         with self.lock:
             if self.job in FETCHING:
                 return False, "已经在下载 / 导入了"
+            self._drop.set()
             self.job = "import"
         threading.Thread(target=self._install, args=(local,), name="sim-import", daemon=True).start()
         return True, f"找到了 {local.path.name}（PCRCalculator {local.release.version}），开始导入。"
 
     def install_latest(self, sync: bool = False) -> tuple[bool, str]:
+        """sync=False：首次下载（还没有模拟程序，或者重新下载），弄完以前什么都做不了。sync=True：你点的「换到新版」（见 _sync），下载的时候原来的照常用。"""
         if self.busy():
             return False, "有功能在运行，先等它结束"
         with self.lock:
-            if self.job in FETCHING:
+            if self.job in FETCHING or self.getting:
                 return False, "已经在下载 / 导入了"
-            self.job = "sync" if sync else "download"
-        threading.Thread(target=self._install, name="sim-install", daemon=True).start()
+            if sync:
+                self.getting = {"version": "", "done": 0, "total": 0}
+            else:
+                self.job = "download"
+        threading.Thread(target=self._sync if sync else self._install, name="sim-install", daemon=True).start()
         return True, ""
 
     def _install(self, local: "install.Local | None" = None) -> None:
         """装模拟程序：local 是 None 就从官方发布页下载；给了就用「导入」里找到的那个包。取出来以后体检、通过了才换过去，两种一样。"""
         old_dir = install.server_dir(self.cfg_loader())
+        self._cancel.clear()
         try:
-            def prog(done: int, total: int) -> None:
-                self.download = {"done": done, "total": total}
             if local is not None:
                 rel = local.release
                 self.phase = f"正在导入 PCRCalculator {rel.version}"
@@ -330,68 +413,187 @@ class SimKeeper:
                 self.log(f"  取出来了：{folder}")
                 self.note("  导入好以后，「导入」里的那个包可以删掉（新龙娘pcr 不动它）。")
             else:
-                rel = install.latest_release()
+                rel = self._known() or install.latest_release()
                 self.phase = f"正在下载 PCRCalculator {rel.version}"
-                self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{SZ.mb(rel.size)} MB）")
-                lic = install.fetch_license(rel.tag)
-                folder = install.extracted(rel)
-                if folder is not None:                    # 上次下好、取出来了（体检没过）：直接再体检，不再下载一遍
-                    self.note(f"  这一版上次已经下载、取出来了，直接用：{folder}")
-                else:
-                    t0 = time.time()
-                    zp = install.download(rel, prog, stop=self._closing.is_set)
-                    self.log(f"  下载完了：{SZ.mb(zp.stat().st_size)} MB，{time.time() - t0:.0f} 秒")
-                    self.phase = "正在取出模拟程序"
-                    folder = install.extract_server(zp, rel, lic)
-                    self.log(f"  取出来了：{folder}")
-                    try:
-                        zp.unlink()
-                    except OSError:
-                        pass
-            if not install.has_rainbow(folder):              # 包里哪儿都没有：从官方仓库同一个版本里下这一个文件
-                self.phase = "正在补上模拟程序要用的对照表"
-                self.note("  " + install.ensure_rainbow(folder, rel.tag, prog) + "。")
-            self.phase = "正在体检新版"
-            self._close_sim()                        # 同一时间只开一个模拟程序（各要好几 GB 内存）
-            cfg = self.cfg_loader()
-            cfg["sim"] = dict(cfg.get("sim") or {}, server_dir=str(folder))
-            test = Simulator(cfg, None)
-            t0 = time.time()
-            self.log("  新版启动（第一次要自己下载游戏数据，会久一点）……")
-            if not test.start():
-                raise NotInstalled(f"新版起不来：{test.status.reason}")
-            self.log(f"  新版起来了：{time.time() - t0:.0f} 秒，数据版本 {'、'.join(test.status.data_versions) or '（没认出来）'}")
-            try:
-                result = install.health_check(test, rel.tag)
-            finally:
-                test.close()
-            if not result["ok"]:
-                raise NotInstalled(f"新版体检没通过：{result['message']}。可能的原因：下载的文件不完整；这一版改了接口，新龙娘pcr 还没跟上。"
-                                   "怎么办：再点一次试试；还是这样就先用原来的版本，等新龙娘pcr 更新，点「导出排查包」发过来更快")
-            install.set_current(rel.tag, folder)
-            if (self.cfg_loader().get("sim") or {}).get("server_dir"):
-                config.save_patch({"sim": {"server_dir": ""}})      # 以后用下载的这一份（你自己装的那一份不动）
-            same = bool(old_dir) and Path(old_dir) == Path(folder)          # 装的是同一版（重新下载 / 导入）：原来那一份已经换掉了，不是「留着」
-            self.note(f"  PCRCalculator {rel.version} 装好了：{result['message']}。"
-                      + ("原来同一版的那一份换成了这一份。" if same else f"旧版留着：{old_dir or '（没有）'}"))
-            self.update = {}
+                folder = self._fetch(rel, self.download)
+            self._try_out(rel, folder, old_dir, "正在体检新版")
         except Exception as e:  # noqa: BLE001 —— 下载、体检失败：继续用原来的
-            self.last_error = str(e) if isinstance(e, NotInstalled) else install_trouble(e, local is not None)
-            head, _sep, rest = self.last_error.partition("\n")        # 第一行是给人看的；后面几行是英文原文，排查用
-            self.note(f"  × 没装成：{head}" + ("" if head.endswith(("。", "）")) else "。") + ("继续用原来那一份。" if old_dir else ""))
-            if rest:
-                self.note(rest)
+            self._not_installed(e, old_dir, local is not None)
         finally:
-            with self.lock:
-                self.job = ""
-                self.download = {"done": 0, "total": 0}
-            self._closing.clear()
+            self._job_done()
+
+    def _job_done(self) -> None:
+        """装、换弄完了（成没成都一样）：把现在该用的那一份开起来。窗口正在关的时候不再开。"""
+        with self.lock:
+            self.job = ""
+            self.download = {"done": 0, "total": 0}
+        if not self._closing.is_set():
             self.start_async()
 
-    def auto_sync(self, wait: float = 90.0, idle_every: float = 5.0) -> str:
-        """PCRCalculator 有新版本就自动同步（界面打开时，确定新龙娘pcr 自己不用更新以后调）。返回 on / ask / ""（没有新版）。
-        先等「查新版」那一下回来；有新版、能自动换（见 auto_why）就等没有功能在跑、模拟程序不在启动当中，再走同步那一套
-        （下载 → 体检 → 通过了才换过去，旧版留着）；不能自动换就留给页面弹窗问。"""
+    def _fetch(self, rel: "install.Release", seen: dict[str, Any]) -> Path:
+        """下载这一版、取出 server 文件夹。seen：下了多少写在这里（界面看它）。上次下好、取出来了的直接用，不再下载一遍。"""
+        folder = install.extracted(rel)
+        if folder is not None:
+            self.note(f"  PCRCalculator {rel.version} 上次已经下载、取出来了，直接用：{folder}")
+            return folder
+        self.note(f"  下载 PCRCalculator {rel.version}：{rel.asset_url}（{SZ.mb(rel.size)} MB）")
+        lic = install.fetch_license(rel.tag)
+
+        def prog(done: int, total: int) -> None:
+            seen.update(done=done, total=total)
+        t0 = time.time()
+        zp = install.download(rel, prog, stop=lambda: self._closing.is_set() or self._drop.is_set())
+        self.log(f"  下载完了：{SZ.mb(zp.stat().st_size)} MB，{time.time() - t0:.0f} 秒")
+        if self.job == "download":
+            self.phase = "正在取出模拟程序"
+        folder = install.extract_server(zp, rel, lic)
+        self.log(f"  取出来了：{folder}")
+        try:
+            zp.unlink()
+        except OSError:
+            pass
+        return folder
+
+    def _try_out(self, rel: "install.Release", folder: Path, old_dir: str, doing: str, hurry: bool = False) -> None:
+        """把取出来的那一份开起来、试算一场（体检），通过了才换过去；没通过抛 NotInstalled。
+        doing：界面上写的「正在……」。hurry：换新版的时候用——原来的还能用，连不上服务器就早点放弃，点了「先不换」马上停。"""
+        def stop() -> bool:
+            return self._closing.is_set() or self._cancel.is_set()
+        if not install.has_rainbow(folder):              # 包里哪儿都没有：从官方仓库同一个版本里下这一个文件
+            self.phase = "正在补上模拟程序要用的对照表"
+            self.note("  " + install.ensure_rainbow(folder, rel.tag, lambda d, t: self.download.update(done=d, total=t)) + "。")
+        self.phase = doing
+        self._close_sim()                        # 同一时间只开一个模拟程序（各要好几 GB 内存）
+        cfg = self.cfg_loader()
+        cfg["sim"] = dict(cfg.get("sim") or {}, server_dir=str(folder))
+        test = Simulator(cfg, None)
+        t0 = time.time()
+        self.log("  新版启动（第一次要自己下载游戏数据，会久一点）……")
+
+        def tick(waited: float) -> None:
+            self.phase = f"{doing}（{waited:.0f} 秒）"
+        try:
+            if not test.start(tick=tick, hurry=hurry, cancel=stop):
+                raise Cancelled() if stop() else NotInstalled(f"新版起不来：{test.status.reason}")
+            self.log(f"  新版起来了：{time.time() - t0:.0f} 秒，数据版本 {'、'.join(test.status.data_versions) or '（没认出来）'}")
+            self.phase = f"{doing}（试算）"
+            result = install.health_check(test, rel.tag, stop=stop)
+        finally:
+            test.close()
+        if stop():
+            raise Cancelled()
+        if not result["ok"]:
+            raise NotInstalled(f"新版体检没通过：{result['message']}。可能的原因：下载的文件不完整；这一版改了接口，新龙娘pcr 还没跟上。"
+                               "怎么办：再点一次试试；还是这样就先用原来的版本，等新龙娘pcr 更新，点「导出排查包」发过来更快")
+        install.set_current(rel.tag, folder, prev=install.fallback(old_dir))
+        if (self.cfg_loader().get("sim") or {}).get("server_dir"):
+            config.save_patch({"sim": {"server_dir": ""}})      # 以后用下载的这一份（你自己装的那一份不动）
+        same = bool(old_dir) and Path(old_dir) == Path(folder)          # 装的是同一版（重新下载 / 导入）：原来那一份已经换掉了，不是「留着」
+        self.note(f"  PCRCalculator {rel.version} 装好了：{result['message']}。"
+                  + ("原来同一版的那一份换成了这一份。" if same else f"旧版留着：{old_dir or '（没有）'}"))
+        if not install.on_trial():                # 没有可退的那一份（第一次装）：不用试用
+            install.sync_done()
+        self.update, self.hold = {}, ""
+
+    def _not_installed(self, e: BaseException, old_dir: str, local: bool) -> str:
+        """没装成：说清楚为什么。返回一句话（出了什么事），给「模拟」那一行用。"""
+        self.last_error = str(e) if isinstance(e, NotInstalled) else install_trouble(e, local)
+        head, _sep, rest = self.last_error.partition("\n")        # 第一行是给人看的；后面几行是英文原文，排查用
+        self.note(f"  × 没装成：{head}" + ("" if head.endswith(("。", "）")) else "。") + ("继续用原来那一份。" if old_dir else ""))
+        if rest:
+            self.note(rest)
+        return reasons.gist(head)
+
+    # ---- 换到新版（2027-01-02 重做：PCRCalculator 一出正式的新版，所有玩家的工具都会自己换，先保证不会卡住）----
+    # 以前是一打开界面就停掉模拟程序、下载、启动新版，弄完以前什么都做不了；GitHub 慢、连不上日服的人，每次打开都要白等一遍，和卡死了一样。现在：
+    # ① 在后台下载，原来的照常用；下到一半断了、关掉了，下次接着下。
+    # ② 下好的时候原来的还在启动、热身（反正也做不了别的）就接着换；不是的话留到下次打开界面再换，不打断你。
+    # ③ 换之前先看连不连得上日服（新版第一次启动要从那边下数据），连不上这次就不换。
+    # ④ 换的时候、换上以后第一次热身的时候，点「模拟」那一行可以先不换；没换成记下来，隔一天、三天再自动试，三次都不成就不再自动试（想换可以自己点）。
+    # ⑤ 换过去以后第一次热身没做完就出了问题，自动退回原来的那一版（见 _go_back）。
+    def _sync(self, now: bool = True) -> str:
+        """换到新版。now=True 是你自己点的；False 是打开界面时自动的（见上面 ②）。
+        返回 switched 换好了 / ready 下好了、还没换 / hold 连不上日服、这次不换 / failed 没成 / stopped 点了先不换、或者窗口关了。"""
+        self._cancel.clear()
+        self._drop.clear()
+        try:
+            rel = self._known() or install.latest_release()
+            folder, had = install.extracted(rel), True
+            if folder is None:
+                had = False
+                self.getting = {"version": rel.version, "done": 0, "total": rel.size}
+                folder = self._fetch(rel, self.getting)
+            if self.busy() or not (now or had or self.job in ("start", "warm")):
+                self.note(f"  PCRCalculator {rel.version} 下好了，下次打开界面的时候换上；想早点换，没有功能在运行的时候点「模拟」那一行。")
+                return "ready"
+            if self.jp_check() is False:
+                self.hold = NO_JP
+                self.note(f"  PCRCalculator {rel.version} 下好了，这次先不换：{NO_JP}。原来的照常用。")
+                return "hold"
+        except Exception as e:  # noqa: BLE001 —— 下载没成：原来的照常用，下次打开界面接着下
+            if self._closing.is_set() or self._drop.is_set():
+                return "stopped"
+            self.hold = "没下载成，下次打开接着下"
+            self.last_error = install_trouble(e, False)
+            self.note(f"  ! PCRCalculator 新版没下载成，原来的照常用，下次打开界面接着下。{reasons.first(self.last_error)}")
+            return "failed"
+        finally:
+            self.getting = {}
+        while True:                                    # 原来的那一份正在启动：等它启动完再关（启动到一半关掉，它的数据文件可能只写了一半）
+            with self.lock:
+                if self._closing.is_set() or self._drop.is_set():
+                    return "stopped"
+                if self.busy():                        # 等的时候开始跑功能了：不打断，下次再换
+                    return "ready"
+                if self.job not in ("start", *FETCHING):
+                    doing = f"正在换新版 {rel.version}"        # 界面上那一行很窄，写短一点
+                    self.job, self.phase = "sync", doing
+                    break
+            time.sleep(self.idle_every)
+        old_dir = ""
+        try:
+            old_dir = install.server_dir(self.cfg_loader())
+            install.sync_begin(rel.tag)
+            self._try_out(rel, folder, old_dir, doing, hurry=True)
+            return "switched"
+        except Cancelled:
+            if not self._closing.is_set():
+                self.hold = "你点了先不换"
+                install.sync_failed(rel.tag, self.hold)
+                self.note(f"  先不换 PCRCalculator {rel.version}，接着用原来那一份。想换的时候点「模拟」那一行。")
+            return "stopped"
+        except Exception as e:  # noqa: BLE001 —— 起不来、体检没过：继续用原来的，隔一阵再自动试
+            self.hold = "上次没换成：" + self._not_installed(e, old_dir, False)
+            install.sync_failed(rel.tag, self.hold)
+            return "failed"
+        finally:
+            self._job_done()
+
+    def cancel_sync(self) -> tuple[bool, str]:
+        """正在换新版（或者换上了、第一次热身还没做完），点了「先不换」：停掉新版，用回原来的。"""
+        if self.job != "sync" and not (self.job == "warm" and self.trial):
+            return False, "现在没有在换新版"
+        self._cancel.set()
+        return True, ""
+
+    def _go_back(self, why: str) -> bool:
+        """刚换上的新版、第一次热身还没做完就出了问题：退回原来的那一版，记下来，重新启动。没有可退的返回 False。"""
+        got = install.roll_back()
+        if not got:
+            return False
+        bad, back = got["bad"].lstrip("vV"), got["tag"].lstrip("vV") or "原来那一版"
+        self.hold = f"换上以后{why}，退回了 {back}"
+        self.warm_error = ""
+        self.state, self.phase = PREPARING, "模拟正在准备"
+        install.sync_failed(got["bad"], self.hold)
+        self.note(f"  ! PCRCalculator {bad} 换上以后{why}，退回 {back} 接着用。过一阵会再试；想早点再试就点「模拟」那一行。")
+        self._close_sim()
+        self.start_async()
+        return True
+
+    def auto_sync(self, wait: float = 90.0) -> str:
+        """打开界面时，PCRCalculator 有新版本就自动换（确定新龙娘pcr 自己不用更新以后调；换的规矩见 _sync 上面）。
+        先等「查新版」那一下回来。返回 on 换好了 / ready 下好了、下次打开换 / hold 这次先不换（为什么在 self.hold） / ask 要你自己点（见 auto_why） / 空串 没有新版。"""
         t0 = time.time()
         while not self.update and time.time() - t0 < wait and not self._closing.is_set():
             time.sleep(0.5)
@@ -399,21 +601,26 @@ class SimKeeper:
         if not u.get("newer") or self.missing:
             self.auto = ""
             return ""
+        self.hold = install.sync_hold(str((u.get("release") or {}).get("tag") or ""))
+        if self.hold:
+            self.auto = "hold"
+            self.log(f"  PCRCalculator 有新版本 {u.get('latest')}，还不到再试的时候：{self.hold}")
+            return "hold"
         why = self.auto_why(u)
         if why:
             self.auto = "ask"
             self.log(f"  PCRCalculator 有新版本 {u.get('latest')}，不自动同步：{why}")
             return "ask"
-        self.auto = "on"
-        self.note(f"  PCRCalculator 有新版本 {u.get('latest')}（现在是 {u.get('have') or '？'}）：自动同步——下载、体检，通过了才换过去，旧版留着。")
-        while self.busy() or self.job in ("start", *FETCHING):
-            if self._closing.is_set():
+        with self.lock:
+            if self.job in FETCHING or self.getting:          # 你已经自己点了下载、导入、换新版
+                self.auto = "on"
                 return "on"
-            time.sleep(idle_every)
-        ok, msg = self.install_latest(sync=True)
-        if not ok:
-            self.note(f"  ! 自动同步没开始：{msg}")
-        return "on"
+            self.getting = {"version": str(u.get("latest") or ""), "done": 0, "total": 0}
+        self.auto = "on"
+        self.note(f"  PCRCalculator 有新版本 {u.get('latest')}（现在是 {u.get('have') or '？'}）：自动换。下载的时候原来的照常用；"
+                  "新版能启动、试算一场没问题才换过去，旧版留着。")
+        self.auto = {"switched": "on", "ready": "ready"}.get(self._sync(now=False), "hold")
+        return self.auto
 
     def auto_why(self, u: dict[str, Any]) -> str:
         """为什么这次不自动同步（空串 = 可以）。设置里关了自动更新；用的是你自己装的那一份；
@@ -448,6 +655,8 @@ class SimKeeper:
     def blocked(self) -> str:
         """功能现在能不能开（2026-12-02 用户定：没有模拟程序时任何功能都不能用；热身的时候不能操作）。
         能开返回空串；不能开返回说给人听的原因。准备、下载、热身都算「还没好」。"""
+        if self.job == "sync":
+            return "正在换上 PCRCalculator 的新版，换好、热完身才能用；不想等，点「模拟」那一行可以先不换"
         if self.job in FETCHING:
             return "正在" + ("导入" if self.job == "import" else "下载") + " PCRCalculator 的模拟程序，弄完才能用"
         if self.missing:
@@ -455,7 +664,8 @@ class SimKeeper:
         if self.job == "start" or self.state == PREPARING:
             return "模拟程序正在准备，准备好、热完身才能用"
         if self.job == "warm":
-            return "模拟程序正在热身，热完才能用"
+            return ("PCRCalculator 的新版换上了，正在第一次热身，热完才能用；不想等，点「模拟」那一行可以先不换" if self.trial else
+                    "模拟程序正在热身，热完才能用")
         if self.state != READY:
             return "模拟程序没接上，重新启动它才能用"
         return ""
@@ -468,7 +678,7 @@ class SimKeeper:
 
     def brief(self) -> dict[str, Any]:
         """每次刷新都带上的那几样：状态、一句话、国服数据时间。"""
-        sim = self.sim
+        sim, get = self.sim, dict(self.getting)
         st = sim.status if sim is not None else None
         text = self.phase
         if self.job == "start" or self.state == PREPARING:
@@ -493,7 +703,8 @@ class SimKeeper:
                 "blocked": self.blocked(), "waited": round(self.waited), "warm": list(self.warm),
                 "checked": bool(self.update), "have": self.update.get("have", ""),
                 "cn": cn_time_text(st.cn_version) if st is not None and st.cn_version else "",
-                "newer": bool(self.update.get("newer")), "latest": self.update.get("latest", "")}
+                "newer": bool(self.update.get("newer")), "latest": self.update.get("latest", ""), "hold": self.hold, "trial": self.trial,
+                "getting": [SZ.mb(get["done"]), SZ.mb(get["total"])] if get else None}
 
     def disk(self) -> dict[str, Any]:
         """模拟结果缓存多大、那个盘还剩多少（2026-12-27，「攒着」第 13 条）。界面一秒刷新好几次，这里一分钟才真去看一次。"""

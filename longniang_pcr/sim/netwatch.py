@@ -25,6 +25,8 @@ from longniang_pcr import sizes as SZ
 GOT = re.compile(r"file (\S+) downloaded from \S+ in (\d+)ms, bytes=(\d+)")
 GAVE_UP = re.compile(r"file (\S+) download failed from ")
 TRY_FAILED = re.compile(r"download attempt \d+/\d+ failed for ")
+LOADING = re.compile(r"\bdownloading from |\bdownloaded from |download failed from|\bdownload attempt \d")      # 在下资源：开始下、下好、没下成
+HUNG_QUIET = 75.0              # 一场最多 60 秒，多留一点
 STUCK = re.compile(r"battle stuck detected")      # 一场战斗算了 60 秒还没完：模拟程序自己放弃这一场（PCRCalculatorServer/ThreadController.cs）
 ADDR = re.compile(r"\((\[[0-9A-Fa-f:]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d{1,5})\)")
 URL = re.compile(r"\s*(?:for |from )?https?://\S+")
@@ -77,25 +79,30 @@ def explain_stall(refused: str, why: str, seconds: float) -> str:
 
 
 # ---------------------------------------------------------------- 模拟程序启动的时候
-# 第一次启动，PCRCalculator 要从日服的服务器下资源清单和日服的数据库（约 25 MB）、从国服的服务器下国服的数据，再往下才能用。连不上时它自己写：
+# 第一次启动（和它换了日服数据版本以后的第一次），PCRCalculator 要从日服的服务器下资源清单和日服的数据库（约 25 MB）、从国服的服务器下国服的数据，再往下才能用。连不上时它自己写：
 #   download attempt 1/3 failed for http://prd-priconne-redive.akamaized.net/dl/…/manifest_assetmanifest after 120006ms, retrying in 500ms: TaskCanceledException: …
 # 每次等 120 秒、最多试 3 次，然后要么自己退出（2026-12-07 15:40），要么加载断了、程序还开着（2026-12-31 20:09，以前工具干等满 15 分钟）。
 TRY_LINE = re.compile(r"download attempt (\d+)/(\d+) failed for (https?://([^/\s:]+)\S*)")
-LOAD_BROKE = re.compile(r"\bat PCRCaculator\.MainManager\.LoadAsync\(")      # 加载那一步自己抛了错（正常的第一次启动，日志里也有别的堆栈，可没有这一行）
+LOAD_BROKE = re.compile(r"\bat PCRCaculator\.MainManager\.LoadAsync\(|LoadAsync 执行失败")      # 加载那一步自己抛了错（正常的第一次启动，日志里也有别的堆栈，可没有这两种）
+NO_CN = re.compile(r"请求异常[:：]")      # 它问国服「现在是哪一版数据」没问到（两个版本都这么写）
 BROKE_QUIET = 10.0             # 有一个文件试满了次数、或者加载断了以后，日志这么久没有新的一行：不会再往下走了
+HURRY_QUIET = 30.0             # 换新版的时候（原来的还能用）：最后一句是有个文件没下成、之后这么久没动静，就先不换了，不陪它等满三次（每次 120 秒）
 JP_HOST, CN_HOST = "akamaized.net", "bilibili"
+JP_PROBE = "http://prd-priconne-redive.akamaized.net/"      # 看通不通用的：只问一声，不下东西
 
 
 class StartWatch:
     """模拟程序启动、加载数据的时候看着它的日志：下载没成的记下来；已经不会再往下走了（同一个文件试满了次数、加载断了）就叫等的人别等了。
-    还在往下下的（只是慢）不算。"""
+    还在往下下的（只是慢）不算。hurry：换新版的时候用，原来的还能用，不值得陪它等满（见 HURRY_QUIET）。"""
 
-    def __init__(self, path: Path | str, clock: Callable[[], float] = time.time):
-        self.path, self.clock = Path(path), clock
+    def __init__(self, path: Path | str, clock: Callable[[], float] = time.time, hurry: bool = False):
+        self.path, self.clock, self.hurry = Path(path), clock, hurry
         self.size, self.last = -1, clock()
         self.tries: dict[str, int] = {}           # 网址 → 没下成几次
         self.full = False                         # 有一个文件试满了次数
         self.broke = False                        # 加载断了
+        self.failing = False                      # 最后一句就是「有个文件没下成」（后面又有别的动静就不算）
+        self.no_cn = False                        # 没问到国服现在是哪一版数据
         self.host = self.why = self.cause = self.refused = ""
 
     def read(self) -> "StartWatch":
@@ -107,10 +114,12 @@ class StartWatch:
         if len(raw) == self.size:
             return self
         self.size, self.last = len(raw), self.clock()
-        self.tries, self.full, self.broke = {}, False, False
+        self.tries, self.full, self.broke, self.no_cn, self.failing = {}, False, False, False, False
         self.host = self.why = self.cause = self.refused = ""
         for line in _text(raw).splitlines():
             m = TRY_LINE.search(line)
+            if line.strip():
+                self.failing = bool(m)
             if m:
                 n, of, url, host = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
                 self.tries[url] = self.tries.get(url, 0) + 1
@@ -125,18 +134,24 @@ class StartWatch:
                 self.tries, self.full = {}, False          # 又下成了一个：刚才那几次不算
             elif LOAD_BROKE.search(line):
                 self.broke = True
+            elif NO_CN.search(line):
+                self.no_cn = True
         return self
 
     def give_up(self) -> bool:
         """再等也没用了：同一个文件试满了次数、或者加载断了，日志也不动了。
         日志还在动就接着等（以前下好过的人，日服那两份清单是从缓存里读的，不会走到这里；看过 13 份真的启动日志）。"""
         self.read()
-        return (self.full or self.broke) and self.clock() - self.last >= BROKE_QUIET
+        quiet = self.clock() - self.last
+        return ((self.full or self.broke) and quiet >= BROKE_QUIET) or (self.hurry and self.failing and quiet >= HURRY_QUIET)
 
     def explain(self) -> str:
         """起不来是因为连不上哪一边的服务器：说给人听的原因和怎么办；看不出是网络的事返回空串。"""
         self.read()
         n = max(self.tries.values(), default=0)
+        if not n and self.no_cn:
+            return ("连不上国服的服务器：PCRCalculator 启动时要先问国服现在是哪一版数据，没问到。可能的原因：网络断了；开着的代理连不上国服；国服正在维护。"
+                    "怎么办：检查一下网络，开着代理的话换个节点、或者先关掉代理，再点一次。")
         if not n:
             return ""
         jp = JP_HOST in self.host
@@ -155,6 +170,36 @@ class StartWatch:
                 f"怎么办：检查一下网络，开着代理的话换个节点、或者先关掉代理，{again}。")
 
 
+def _pac() -> bool:
+    """Windows 里设了「自动代理脚本」（PAC）没有：Python 看不懂它，PCRCalculator（.NET）看得懂。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as k:
+            return bool(winreg.QueryValueEx(k, "AutoConfigURL")[0])
+    except (ImportError, OSError):
+        return False
+
+
+def jp_reachable(timeout: float = 10.0, url: str = JP_PROBE, pac: Callable[[], bool] = _pac) -> bool | None:
+    """现在连不连得上日服的下载服务器（只问一声，不下东西）。走的代理和 PCRCalculator 一样：环境变量里的，没有就用 Windows 设置里的。
+    True 连得上；False 连不上；None 说不准（设了自动代理脚本、或者 SOCKS 代理，这两种 Python 不会用，只有 PCRCalculator 自己试了才知道）。"""
+    import urllib.error
+    import urllib.request
+
+    if str(urllib.request.getproxies().get("http") or "").startswith("socks"):
+        return None
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "xinlongniang-pcr"})
+        with urllib.request.build_opener().open(req, timeout=timeout):      # noqa: S310  不用 urlopen：它记着第一次用的时候的代理设置
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code not in (407, 502, 503, 504):                  # 服务器回话了（404 之类也算）；这几个是代理说它连不过去
+            return True
+    except (OSError, ValueError):
+        pass
+    return None if pac() else False
+
+
 class NetWatch:
     def __init__(self, path: Path | str | None, clock: Callable[[], float] = time.time):
         self.path = Path(path) if path else None
@@ -170,6 +215,8 @@ class NetWatch:
         self.cause = ""                           # 最近一次说得出原因的失败（「操作已取消」这种只是等太久了，不算）
         self.refused = ""                         # 最近一次「拒绝连接」的地址（例 127.0.0.1:12334）
         self.stuck_battles = 0                    # 模拟程序自己放弃了几场（一场算了 60 秒还没完）
+        self.hung = 0                             # 其中不是在等资源的：放弃它之前的 HUNG_QUIET 秒里没有一个文件在下（网速慢的时候，一场等资源就能等满 60 秒）
+        self._moved = clock() - HUNG_QUIET        # 最近一次有文件开始下、下好、没下成的时候
         self.last = clock()                       # 日志最近一次有新内容的时候
 
     def _size(self) -> int:
@@ -205,7 +252,10 @@ class NetWatch:
     def _line(self, line: str) -> None:
         if STUCK.search(line):
             self.stuck_battles += 1
+            self.hung += self.clock() - self._moved >= HUNG_QUIET
             return
+        if LOADING.search(line):
+            self._moved = self.clock()
         m = GOT.search(line)
         if m:
             self.files += 1

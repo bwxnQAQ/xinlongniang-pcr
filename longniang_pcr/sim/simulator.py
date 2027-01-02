@@ -318,9 +318,11 @@ class Simulator:
     def state_file(self) -> Path:
         return paths.runtime_dir() / "sim_server.json"
 
-    def start(self, tick: Callable[[float], None] | None = None, attach_only: bool = False) -> bool:
+    def start(self, tick: Callable[[float], None] | None = None, attach_only: bool = False,
+              hurry: bool = False, cancel: Callable[[], bool] | None = None) -> bool:
         """接上已经开着的模拟程序，没有就自己开一个（attach_only=True 时不自己开）。成功返回 True；
         不成功时 status 写明原因，游戏资料退回最新的快照。
+        hurry、cancel：换新版的时候用。hurry = 原来的还能用，连不上服务器就早点放弃；cancel() 返回 True 就不等了。
         别的进程（新龙娘pcr 的窗口）开的模拟程序还在准备：等它准备好再接上，不另开、不动它。"""
         st = self._read_state()
         if st and int(st.get("owner_pid") or 0) not in (0, os.getpid()) and _pid_alive(int(st["owner_pid"])):
@@ -338,6 +340,7 @@ class Simulator:
         _kill_leftover(self.state_file)
         persistent = str(self.cfg.get("persistent_data_path") or default_cache_dir())
         Path(persistent).mkdir(parents=True, exist_ok=True)
+        self._hurry, self._cancel = hurry, cancel
         base_vd = dict(self.cfg.get("version_data") or DEFAULT_VERSION_DATA)
         pin = self._read_pin(info.identity, base_vd)
         newest = ""
@@ -345,6 +348,8 @@ class Simulator:
             newest = pin["bad"]
             self._say(f"国服最新数据（{cn_time_text(newest)}）PCRCalculator 还读不了，接着用 {cn_time_text(pin['pin'])} 的数据")
         failed = self._launch(info, persistent, self._pinned(base_vd, pin["pin"]) if pin else base_vd, tick)
+        if failed and cancel is not None and cancel():
+            return self._off("没等它准备好就停了", load_snapshot=True)
         if failed and not pin and self._may_pin(base_vd):
             bad, back = self._unreadable_cn(), ""
             if bad:
@@ -368,6 +373,9 @@ class Simulator:
         version = install.version_of(info.folder)
         versions = self.server.data_versions()
         cn = next((v for v in versions if CN_VERSION.match(v)), "")
+        if not cn:                                    # 日志里一版国服数据都没认出来（它又改了日志的写法）：看它的数据文件夹
+            cn = self._cn_on_disk(persistent, self.server.version_data)
+            versions += [cn] if cn else []
         self.status = SimStatus(READY, "", self.server.port, self.server.proc.pid, self.server.ready_seconds, versions, cn,
                                 info.identity, owner=True, owner_pid=os.getpid(), version=version, newest_cn=newest if newest != cn else "")
         self.gamedata = self._load_gamedata(cn, persistent)
@@ -390,8 +398,10 @@ class Simulator:
         self.status = SimStatus(PREPARING, "第一次要加载数据", self.server.port, self.server.proc.pid, program=info.identity, owner=True,
                                 owner_pid=os.getpid(), version=install.version_of(info.folder))
         self._write_state()
-        watch = StartWatch(self.server.log_file)
-        if self.server.wait_ready(float(self.cfg.get("ready_timeout") or 900), tick, give_up=watch.give_up):
+        watch = StartWatch(self.server.log_file, hurry=getattr(self, "_hurry", False))
+        cancel = getattr(self, "_cancel", None)
+        if self.server.wait_ready(float(self.cfg.get("ready_timeout") or 900), tick,
+                                  give_up=lambda: watch.give_up() or bool(cancel is not None and cancel())):
             return ""
         alive, plain = self.server.alive(), watch.explain()
         tail, reason = self.server.log_tail(5), self.server.log_reason()
@@ -408,6 +418,17 @@ class Simulator:
     @staticmethod
     def _pinned(base_vd: dict[str, Any], ver: str) -> dict[str, Any]:
         return {**base_vd, "useLatestProd": False, "BossVersionCN": int(ver)}
+
+    @staticmethod
+    def _cn_on_disk(persistent: str, version_data: dict[str, Any] | None) -> str:
+        """现在用的是哪一版国服数据：指定了版本就是那一版，没指定就是数据文件夹里最新的那个国服数据库（prod<版本>.db）。都没有返回空。"""
+        vd = version_data or {}
+        if vd.get("useLatestProd") is False and CN_VERSION.match(str(vd.get("BossVersionCN") or "")):
+            return str(vd["BossVersionCN"])
+        try:
+            return max((m.group(1) for f in Path(persistent).iterdir() if (m := re.fullmatch(r"prod(\d{12})\.db", f.name))), default="")
+        except OSError:
+            return ""
 
     def _unreadable_cn(self) -> str:
         """模拟程序的日志里是不是「国服数据库读不了（反哈希失败）」：是就返回读不了的那一版，不是返回空。"""
@@ -753,6 +774,19 @@ class Simulator:
                 if say:
                     self._say(f"（模拟程序在现下第一次用到的战斗资源，这一批 {n} 场等了 {waited:.0f} 秒：{net.brief()}）")
         watch.net = net                                     # type: ignore[attr-defined]  —— 这一批算完后 run() 看它有没有卡住的场
+        return watch
+
+    def patience(self, limit: float, stop: Callable[[], bool] | None = None) -> Callable[[float], None]:
+        """给 run(watch=…) 用：在现下资源就一直等；没在下、过了 limit 秒还没回答，或者 stop() 返回 True，就不等了（抛 SimDown，不再重发）。"""
+        look = self._slow_watch(limit, 1)
+
+        def watch(waited: float) -> None:
+            if stop is not None and stop():
+                raise SimDown("没等它算完就停了", "sim_silent")
+            try:
+                look(waited)
+            except TimeoutError as e:
+                raise SimDown(f"等了 {waited:.0f} 秒没回答", "sim_silent") from e
         return watch
 
     def _said_stuck(self, net: NetWatch | None, n: int, seconds: float) -> int:

@@ -668,6 +668,8 @@ class Server:
                     ok, msg = la.sim.install_latest(sync=False)
                 elif path == "/api/sim/sync":
                     ok, msg = la.sim.install_latest(sync=True)
+                elif path == "/api/sim/cancel_sync":
+                    ok, msg = la.sim.cancel_sync()
                 elif path == "/api/sim/import_open":
                     ok, msg = la.sim.open_import()
                 elif path == "/api/sim/import":
