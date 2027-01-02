@@ -34,6 +34,22 @@ def decode(text: str) -> np.ndarray | None:
     return a / n if n > 1e-3 else None
 
 
+# 角色强化页左下角的头像上会斜着盖一条「同步强化可能」的橙色带子，正好压在左上角（2027-01-01 一位玩家：本人只有 0.74～0.9，过不了 SAME）。
+# 盖着的时候把这个角抹掉再比：19 张真机截图本人最低 0.991，第二像的最高 0.815
+CORNER = 0.75                # (行+0.5)/16 + (列+0.5)/17 小于它的格子不看（剩 71%）
+SAME_CORNER = 0.9            # 抹掉角以后到这个数算同一张头像
+_rows, _cols = np.mgrid[0:FP_SHAPE[0], 0:FP_SHAPE[1]]
+_KEEP = (((_rows + 0.5) / FP_SHAPE[0] + (_cols + 0.5) / FP_SHAPE[1]) >= CORNER).astype(np.float32)[..., None]
+
+
+def cut_corner(fps: np.ndarray) -> np.ndarray:
+    """一摞指纹（最后三维是 16×17×3）抹掉左上角，剩下的重新去掉平均、归一。"""
+    x = np.asarray(fps, np.float32) * _KEEP
+    x = x - x.sum(axis=(-3, -2), keepdims=True) / float(_KEEP.sum()) * _KEEP
+    n = np.sqrt((x * x).sum(axis=(-3, -2, -1), keepdims=True))
+    return x / np.maximum(n, 1e-6)
+
+
 def similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float((a * b).sum())
 
@@ -115,10 +131,22 @@ class FaceBook:
                 second = s
         return top[0], top[1], second
 
-    def identify(self, fp: np.ndarray | None, role: str | None = None, attr: str | None = None) -> tuple[int | None, float]:
-        """这张头像是谁（角色编号）。给了卡片上认出的职能 / 属性时再核对一遍：和记的对不上就当不认识。"""
-        unit, score, _second = self.best(fp)
-        if unit is None or score < SAME or unit in self.hidden:
+    def best_cut(self, fp: np.ndarray | None) -> tuple[int | None, float, float]:
+        """同 best，左上角不看（头像上盖着带子，见 CORNER）。只和原图比：自己学到的里面有盖着带子的样子，抹掉角以后也不比原图准。"""
+        rows = [(u, f) for u, e in self.faces.items() for f in (e["icon"] or e["seen"])]
+        if fp is None or not rows:
+            return None, 0.0, 0.0
+        s = (cut_corner(np.stack([f for _u, f in rows])) * cut_corner(fp)).sum(axis=(1, 2, 3))
+        who = np.array([u for u, _f in rows])
+        i = int(s.argmax())
+        other = s[who != who[i]]
+        return int(who[i]), float(s[i]), float(other.max()) if len(other) else 0.0
+
+    def identify(self, fp: np.ndarray | None, role: str | None = None, attr: str | None = None, ribbon: bool = False) -> tuple[int | None, float]:
+        """这张头像是谁（角色编号）。给了卡片上认出的职能 / 属性时再核对一遍：和记的对不上就当不认识。
+        ribbon：头像左上角盖着「同步强化可能」的带子，那个角不看。"""
+        unit, score, _second = self.best_cut(fp) if ribbon else self.best(fp)
+        if unit is None or score < (SAME_CORNER if ribbon else SAME) or unit in self.hidden:
             return None, score
         e = self.faces[unit]
         if (role and e.get("role") and role != e["role"]) or (attr and e.get("attr") and attr != e["attr"]):

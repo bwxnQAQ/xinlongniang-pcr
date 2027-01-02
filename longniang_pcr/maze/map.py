@@ -20,7 +20,7 @@ from longniang_pcr.ops.vision.routes import EDGE_THR
 from longniang_pcr.ops.vision import tiles as TL
 from longniang_pcr.maze import status, team
 from longniang_pcr.maze.common import halt, tap_key, tap_wait, took
-from longniang_pcr.maze.loop import Ctx, Page, no_line_note
+from longniang_pcr.maze.loop import MOVED_WHY, Ctx, Page, moved_ahead, no_line_note, take_over
 
 STILL_WALKING = ("", "map", "dlg_move")     # 上一步还在这几个页面上 = 人物还在往格子上走，内容没弹出来
 ARRIVE_WAITS = 4            # 确认移动后最多等这么多轮，格子的内容还没弹出来就当这一格处理完了
@@ -42,6 +42,9 @@ MOVE_NAMES = {"normal": "战斗格子（普通）", "extreme": "战斗格子（�
 def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     s, r, t = ctx.state, ctx.r, ctx.state.tmp
     if s.stage < CONFIRMED:
+        if moved_ahead(ctx):                     # 见过公会选择页、之后你自己选了公会和开局三人
+            take_over(ctx, seen, MOVED_WHY.format("地图"))
+            return None
         return _found_running_lap(ctx, seen)
     if s.ended:                                  # 已经点了撤退 / 结算：等画面自己走
         r.wait_leave(seen.page, 20.0)
@@ -51,7 +54,8 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
         if ctx.recovery is not None and ctx.recovery.recovering:
             ctx.recovery.done("地图（原来那一局）")
     if s.stage < INSIDE:                         # 开局三人的对话框弹出来之前，地图会先露一下
-        r.wait_leave(seen.page, 4.0)
+        if not r.wait_leave(seen.page, 4.0) and moved_ahead(ctx):      # 等了也没弹：开局三人是你自己选完的
+            take_over(ctx, seen, MOVED_WHY.format("地图"))
         return None
     if t.arriving and ctx.came_from not in STILL_WALKING:
         t.arriving = False                       # 这一格的内容已经弹出来处理过了（是从别的页面回到地图的），不用再等
@@ -66,6 +70,8 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
     if rc:                                       # 有发光的格子 = 这一格的内容处理完了，数字是稳定的
         _read_hud(ctx, seen)
         t.fresh_relics.clear()
+        if _drop_leftovers(ctx, seen):
+            return None
         if not s.retreat and status.needed(ctx):  # 遗物清单拿不准（接手的一局 / 和地图上的数对不上）：先照「现在的状况」重读
             status.open_from_map(ctx, seen)
             return None
@@ -93,7 +99,7 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
                     t.map_idle = 0
                     ctx.keep_going()
                     return None
-            halt(ctx, seen, "map_no_glow", "地图上一直没看到发光（能走）的格子。如果地图被拖动过，请拖回人物所在的位置再试")
+            halt(ctx, seen, "map_no_glow", "地图上一直没看到发光（能走）的格子，停下")
         r.wait_leave(seen.page, 3.0)
         ctx.keep_going()
         return None
@@ -119,6 +125,18 @@ def on_map(ctx: Ctx, seen: Seen) -> LapResult | None:
         t.pending_ly, t.pending_kind = None, None
         t.pending_fight, t.pending_move = None, None
     return None
+
+
+def _drop_leftovers(ctx: Ctx, seen: Seen) -> bool:
+    """回到了地图、这一格的内容都完了：平常是在自己点「退出商店」「关闭」的时候清掉的记录，到这里还在，就是你自己关的。丢掉，不带到后面去
+    （2027-01-01 排查包 201710：玩家自己关店走了，工具到下一家店还拿着上一家的货单，来回找这家店没有的东西，把金币花在更新上）。
+    返回 True = 这一步先让手（遗物清单读到一半窗口自己关了）。"""
+    sv = ctx.services
+    v = sv.pop("shop", None)
+    if v is not None:
+        ctx.log.event("shop_left", area=ctx.state.area, bought=len(v.bought), refreshes=v.refreshes)
+        ctx.log.say("      上一家商店不是我关的（你自己离开的）：那家店的货单不要了，下一家重新看。")
+    return status.closed_by_itself(ctx, seen)
 
 
 def _next_kind(ctx: Ctx, tile) -> str | None:
@@ -177,7 +195,7 @@ def _found_running_lap(ctx: Ctx, seen: Seen) -> None:
     """点了「出发」直接到了地图（或者游戏本来就停在地图上）：有一局正在进行中。勾了「接着打进行中的一局」才接手。"""
     s = ctx.state
     if not ctx.opts.resume and not s.rejoin:     # rejoin：自己这一局，确认过公会、还没选完开局三人就被换日 / 掉线打断了
-        raise Halt("游戏里有一局正在进行中。这一次没有勾「接着打进行中的一局」，所以不动它，停下")
+        raise Halt("游戏里有一局正在进行中。这一次没有勾「接着打进行中的一局」，所以不动它，停下", "running_lap")
     s.stage, s.took_over, s.pass_unsure, s.mid_area = INSIDE, True, True, True
     ctx.services.pop("pass_block", None)
     ctx.log.shot(seen.img, "takeover", png=True)
@@ -211,7 +229,8 @@ def _read_hud(ctx: Ctx, seen: Seen) -> None:
     old = dict(chars=s.hud.chars, relics=s.hud.relics, chests=s.hud.chests, coins=s.hud.coins)
     new = dict(old)
     for k, v in ctx.eyes.hud(seen.img).items():
-        if v is None or (k != "coins" and new[k] is not None and v < new[k]):
+        recount = k == "relics" and v is not None and ctx.services.pop("relics_recount", False)      # 遗物清单没对上：这个数重新认，比上次小也信
+        if v is None or (k != "coins" and new[k] is not None and v < new[k] and not recount):
             continue
         new[k] = v
     if new == old:
@@ -583,6 +602,12 @@ def on_end(ctx: Ctx, seen: Seen) -> None:
     """「结束确认」。首领战失败后三个按钮的那种只点「撤退（无报酬）」；普通的那种要看到「将返还迷宫通行证」才点确认。"""
     s = ctx.state
     marks = ctx.eyes.end_dialog(seen.img)
+    if not s.retreat:                            # 不是工具要撤退，是你自己点开的：不替你点「确认」（点了这一局就没了），点「取消」接着打
+        ctx.log.event("end_not_mine", marks=marks)
+        if marks["three"]:
+            halt(ctx, seen, "end_not_mine", "「结束确认」不是工具点出来的，工具不替你决定要不要撤退，停下")
+        tap_key(ctx, seen, "end.cancel", "取消（「结束确认」不是工具点出来的，接着打）")
+        return
     if marks["three"]:
         if ctx.r.tap(seen, BOX["end3.retreat"], "撤退（无报酬）——不带报酬、退回通行证") != "changed":
             s.ended = True
@@ -614,7 +639,7 @@ def on_move(ctx: Ctx, seen: Seen) -> LapResult | None:
         return None
     s.step_on(kind, t.pending_ly)
     prev = s.fight
-    s.fight = Fight(kind=kind) if kind in BATTLE_KINDS else None
+    s.fight = Fight(kind=kind, hands=ctx.hands()) if kind in BATTLE_KINDS else None
     if s.fight is not None and prev is not None and prev.result is False and prev.kind == kind:
         s.fight.lost, s.fight.attempt = prev.lost, prev.attempt      # 上一次输了但败北被免除、又走回这一格：输过的队接着排除
     if s.area_map is not None and s.cur_ly is not None and kind in BATTLE_KINDS:

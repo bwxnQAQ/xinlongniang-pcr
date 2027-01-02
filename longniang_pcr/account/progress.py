@@ -80,8 +80,10 @@ class Progress:
         return f"角色练度已经写好了，还差：{self.left()}"
 
     # ---- 写 ----
-    def save(self) -> None:
-        self.data["when"] = time.time()
+    def save(self, touch: bool = True) -> None:
+        """touch=False：只改里面的东西，不当成又扫了一次（24 小时还从上一次扫的时候算）。"""
+        if touch:
+            self.data["when"] = time.time()
         d = dict(self.data)
         d["units"] = {str(k): v for k, v in self.units.items()}
         d["equip_ref"] = {str(k): [v[0], list(v[1])] for k, v in (self.data.get("equip_ref") or {}).items()}
@@ -92,6 +94,12 @@ class Progress:
             tmp.replace(self.path)
         except OSError:
             pass
+
+    def renew(self, uid: int, read: dict[str, Any]) -> None:
+        """「单个角色练度」重读了一个角色：扫到一半的那一次里记着他的旧数，换成新读的（不然「继续扫描」做完会把旧的写回去）。"""
+        if "units" in self.plan and uid in self.units:
+            self.units[uid] = dict(read)
+            self.save(touch=False)
 
     def finish(self, stage: str) -> None:
         """这一项做完了：划掉。角色练度划掉以后，读过的角色、走过的那一段都不用记了。全做完了删掉这一份。"""

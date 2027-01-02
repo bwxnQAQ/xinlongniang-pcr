@@ -72,7 +72,8 @@ def load() -> dict[str, Any]:
     try:
         return _merge(DEFAULTS, json.loads(f.read_text(encoding="utf-8-sig")))
     except (OSError, ValueError) as e:
-        print(f"  ! config/settings.json 读不了（{type(e).__name__}: {e}），这次先用默认设置")
+        print("  ! config/settings.json 读不了，这次先用默认设置。可能的原因：改设置的时候写错了标点，或者文件坏了。"
+              f"怎么办：删掉这个文件，下次会用默认的。（排查用：{type(e).__name__}: {e}）")
         return _merge(DEFAULTS, {})
 
 

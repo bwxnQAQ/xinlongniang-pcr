@@ -13,19 +13,36 @@ import os
 import threading
 import time
 import traceback
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
-from longniang_pcr import config, paths
+from longniang_pcr import config, paths, reasons
 from longniang_pcr.account import profiles
 from longniang_pcr.account.store import Account
 from longniang_pcr.sim import cache as CA
 from longniang_pcr.sim import install
 from longniang_pcr import sizes as SZ
 from longniang_pcr.sim.server import find_exe
+from longniang_pcr.sim.gamedata import update_mark
 from longniang_pcr.sim.simulator import OFF, PREPARING, READY, SimDown, Simulator, cn_time_text
 
+class NotInstalled(Exception):
+    """装模拟程序没成：原因已经写成给人看的话了。"""
+
+
 FETCHING = ("download", "sync", "import")       # 在下载 / 同步 / 导入模拟程序：这段时间功能都不能开、不能重启它
+
+
+def install_trouble(e: BaseException, local: bool) -> str:
+    """下载、取出的时候出的错：说给人听的一句话。local = 本地导入的那个包。"""
+    if isinstance(e, zipfile.BadZipFile) or "没有 server 文件夹" in str(e):
+        what = "「导入」里的那个包不对" if local else "下载下来的包不对"
+        return reasons.of_error(what, e, ("没下载完整；下的是源码包（Source code），不是名字以「win-x64.zip」结尾的那个",
+                                          "重新下载名字以「win-x64.zip」结尾的那个，不用解压，放进「导入」再点一次" if local else "再点一次「下载」"))
+    if "被叫停了" in str(e):
+        return "下载被停下了（关了窗口、或者又点了别的）。要装就再点一次"
+    return reasons.of_error("下载、取出 PCRCalculator 的时候出错了", e, None if local else reasons.of_network(e))
 
 
 class SimKeeper:
@@ -118,7 +135,7 @@ class SimKeeper:
                       f"加载用了 {sim.status.ready_seconds} 秒。")
         except Exception as e:  # noqa: BLE001 —— 启动出错：写明原因（界面上能看到），不要一直停在「正在准备」
             self.state, self.phase = OFF, "没接模拟"
-            self.reason = self.last_error = f"模拟程序启动出错：{type(e).__name__}: {e}"
+            self.reason = self.last_error = reasons.of_error("模拟程序启动出错", e)
             self.note("  ! " + self.reason)
             try:
                 (paths.logs_dir() / "模拟启动出错.log").write_text(time.strftime("%Y-%m-%d %H:%M:%S\n") + traceback.format_exc(), encoding="utf-8")
@@ -172,16 +189,18 @@ class SimKeeper:
                 if sim.warm_report is not None and sim.warm_report.text():
                     self.note(f"  热身：{sim.warm_report.text()}")
                 if sim.warm_failed:
-                    self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}），真用到时模拟程序会再下。")
+                    self.note(f"  ! 热身里有 {sim.warm_failed} 场没打成：{reasons.of_warm(sim.net.why if sim.net else '')}不挡着用，真用到时模拟程序会再下。")
             if sim.cache.error:                    # 模拟结果存不进缓存（盘满了之类）：热身照样做完，说一句为什么、怎么办
                 self.note("  ! " + sim.cache.error)
         except SimDown as e:                       # 模拟程序退出了、资源连着下不成、很久没动静：原因写在界面「模拟」那一行
-            self.warm_error = str(e)
+            self.warm_error = reasons.first(e)
             self.last_error = f"热身没做完：{e}"
             self.note("  ! " + self.last_error)
+            for line in reasons.lines(e):
+                self.note("    " + line)
         except Exception as e:  # noqa: BLE001 —— 热身出错不影响别的：记一笔
-            self.warm_error = f"{type(e).__name__}: {e}"
-            self.last_error = f"热身出错：{type(e).__name__}: {e}"
+            self.warm_error = reasons.of_exception(e)[0]
+            self.last_error = reasons.of_error("热身出错", e)
             self.note("  ! " + self.last_error)
         finally:
             with self.lock:
@@ -233,7 +252,7 @@ class SimKeeper:
         try:
             rel = install.latest_release()
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"查不到 PCRCalculator 的发布页：{e}"}
+            return {"ok": False, "msg": reasons.of_error("查不到 PCRCalculator 的发布页", e, reasons.of_network(e))}
         return {"ok": True, "tag": rel.tag, "version": rel.version, "asset": rel.asset_name, "size_mb": SZ.mb(rel.size, 1),
                 "url": rel.asset_url, "source": install.SOURCE_URL, "license_name": install.LICENSE_NAME,
                 "license_url": install.LICENSE_URL.format(tag=rel.tag), "license": install.fetch_license(rel.tag)[:20000]}
@@ -340,14 +359,15 @@ class SimKeeper:
             t0 = time.time()
             self.log("  新版启动（第一次要自己下载游戏数据，会久一点）……")
             if not test.start():
-                raise OSError(f"新版起不来：{test.status.reason}")
+                raise NotInstalled(f"新版起不来：{test.status.reason}")
             self.log(f"  新版起来了：{time.time() - t0:.0f} 秒，数据版本 {'、'.join(test.status.data_versions) or '（没认出来）'}")
             try:
                 result = install.health_check(test, rel.tag)
             finally:
                 test.close()
             if not result["ok"]:
-                raise OSError(f"新版体检没通过：{result['message']}")
+                raise NotInstalled(f"新版体检没通过：{result['message']}。可能的原因：下载的文件不完整；这一版改了接口，新龙娘pcr 还没跟上。"
+                                   "怎么办：再点一次试试；还是这样就先用原来的版本，等新龙娘pcr 更新，点「导出排查包」发过来更快")
             install.set_current(rel.tag, folder)
             if (self.cfg_loader().get("sim") or {}).get("server_dir"):
                 config.save_patch({"sim": {"server_dir": ""}})      # 以后用下载的这一份（你自己装的那一份不动）
@@ -356,8 +376,11 @@ class SimKeeper:
                       + ("原来同一版的那一份换成了这一份。" if same else f"旧版留着：{old_dir or '（没有）'}"))
             self.update = {}
         except Exception as e:  # noqa: BLE001 —— 下载、体检失败：继续用原来的
-            self.last_error = f"{type(e).__name__}: {e}"
-            self.note(f"  × 没装成：{self.last_error}。" + ("继续用原来那一份。" if old_dir else ""))
+            self.last_error = str(e) if isinstance(e, NotInstalled) else install_trouble(e, local is not None)
+            head, _sep, rest = self.last_error.partition("\n")        # 第一行是给人看的；后面几行是英文原文，排查用
+            self.note(f"  × 没装成：{head}" + ("" if head.endswith(("。", "）")) else "。") + ("继续用原来那一份。" if old_dir else ""))
+            if rest:
+                self.note(rest)
         finally:
             with self.lock:
                 self.job = ""
@@ -438,6 +461,11 @@ class SimKeeper:
         return ""
 
     # ---------------------------------------------------------------- 给界面的
+    def cn_mark(self) -> dict[str, str] | None:
+        """现在用的国服数据的记号（版本 + 品级装备的指纹，见 gamedata.update_mark）；模拟程序还没准备好是 None。"""
+        sim = self.sim
+        return update_mark(sim.gamedata) if sim is not None else None
+
     def brief(self) -> dict[str, Any]:
         """每次刷新都带上的那几样：状态、一句话、国服数据时间。"""
         sim = self.sim

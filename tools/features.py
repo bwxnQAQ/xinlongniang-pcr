@@ -42,6 +42,13 @@ SCANS: list[Feature] = [
             args=("--continue",), group="scan"),
     Feature("scan_units", "角色练度", "只扫角色练度（等级、品级、好感度、星级、专武；技能按等级、装备按同品级），别的三项不动。"
             "游戏先停在「角色」列表或者某个角色的强化页", "tools/scan.py", args=("--units",), group="scan"),
+    # 2027-01-02 用户要的：只扫停着的这一个角色。每次国服更新以后第一次点，页面先弹窗（停在哪、品级和装备要不要用于所有角色），
+    # 选「用于所有角色」跑的是下面那一项（它自己没有按钮）；之后再点直接扫、只更新这一个（见 gui.Launcher.one_ask、app.js 的 oneKey）
+    Feature("scan_one", "单个角色练度", "只扫游戏上停着的这一个角色（等级、品级、好感度、星级、专武、四个技能、六格装备都读），别的角色不动。"
+            "游戏先停在这个角色的强化页。每次国服更新以后第一次点会问：要不要把它的品级和装备用于所有角色", "tools/scan.py",
+            args=("--one",), group="scan"),
+    Feature("scan_one_all", "单个角色练度（品级和装备用于所有角色）", "扫游戏上停着的这一个角色，再把它的品级和六格装备用于账号里所有角色", "tools/scan.py",
+            args=("--one", "--for-all"), group="scan"),
     Feature("scan_knight", "公主骑士强化", "只读公主骑士强化（属性等级、属性技能、大师技能、职能精通），别的不动。游戏先停在某个角色的强化页",
             "tools/scan.py", args=("--knight",), group="scan"),
     Feature("scan_ex5", "特别装备", "只读仓库里的 ★5 特别装备，别的不动。游戏先停在底下有导航栏的页面", "tools/scan.py", args=("--ex5",), group="scan"),

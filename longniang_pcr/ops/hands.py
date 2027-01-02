@@ -124,11 +124,14 @@ class Hands:
         self.probe = probe or win_probe
         self.clock = clock
         self.last: float | None = None               # 你上一次在模拟器窗口里按鼠标的时间
+        self.pressed: float | None = None            # 真的看到你按鼠标的那些里，最近一次是什么时候（last 还算上从画面上看出来的）
         self.hits = 0                                # 一共看到几次（小结里用）
         self.waits: list[float] = []                 # 每次让了多少秒
         self.seen_emulator = False                   # 这次运行里见没见过模拟器窗口在最前面（没见过 = 窗口名字对不上，开工时提醒一句）
         self._own = False                            # 工具自己正按着
         self._own_until = 0.0
+        self.guess = ""                              # 不是看到按键、是从画面上看出来像有人在动（见 suspect）：写着为什么
+        self.guessed = 0                             # 其中有几次是这样看出来的
         self.own_seen = 0                            # 工具自己点的时候看到了几次鼠标键（不是 0 = 模拟器的触摸接口会带动 Windows 的鼠标键，记下来备查）
         self._thread: threading.Thread | None = None
         self._halt = threading.Event()
@@ -159,9 +162,14 @@ class Hands:
         if self._own or self.clock() < self._own_until:
             self.own_seen += 1
             return False
-        self.last = self.clock()
+        self.last = self.pressed = self.clock()
         self.hits += 1
         return True
+
+    def suspect(self, why: str) -> None:
+        """画面不是照工具那一下变的（列表拖了没动、往反方向走了、窗口自己关了）：滚轮、键盘、工具自己拖着的时候你按的键都看不到，
+        这种就当成你刚刚动过，照样停手等一等（2027-01-01 排查包 201710）。"""
+        self.guess, self.last = str(why), self.clock()
 
     def since(self) -> float:
         return float("inf") if self.last is None else max(0.0, self.clock() - self.last)

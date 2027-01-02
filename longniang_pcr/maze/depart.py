@@ -16,7 +16,7 @@ from longniang_pcr.ops.layout import BOX
 from longniang_pcr.ops.runner import Halt, Seen
 from longniang_pcr.maze.state import CONFIRMED, DEPARTED, INSIDE, LapResult
 from longniang_pcr.maze.common import BEAT, halt, names, tap_key, tap_wait
-from longniang_pcr.maze.loop import Ctx, Page
+from longniang_pcr.maze.loop import Ctx, Page, moved_ahead
 
 GUILD_ONE_WAY = 10          # 公会选择页上朝一个方向最多拖这么多次（十个公会、一屏三个，五六次就到头了）
 REJOIN_TAPS = 3             # 走回迷宫首页以后点「出发」回原来那一局，最多试这么多次
@@ -47,7 +47,7 @@ def on_lab_home(ctx: Ctx, seen: Seen) -> LapResult | None:
         if s.passes_before <= 0:
             block = "通行证是 0 张，出发不了，停下"
     if block and not ctx.opts.resume:
-        raise Halt(block)
+        raise Halt(block, "no_pass")
     if block:                                    # 勾了「接着打进行中的一局」：那一局的通行证早就扣过了，先点「出发」看是不是直接回到地图
         ctx.services["pass_block"] = block
         r.log.say("      通行证不够再开一局；先点「出发」看看是不是有进行中的一局（有就接着打，没有就停下）。")
@@ -62,7 +62,7 @@ def _resume_lap(ctx: Ctx, seen: Seen) -> None:
     s = ctx.state
     s.rejoin_taps += 1
     if s.rejoin_taps > REJOIN_TAPS:
-        raise Halt(f"回到迷宫首页以后点了 {REJOIN_TAPS} 次「出发」都没回到原来那一局，停下")
+        raise Halt(f"回到迷宫首页以后点了 {REJOIN_TAPS} 次「出发」都没回到原来那一局，停下", "rejoin_failed")
     tap_key(ctx, seen, "lab_home.go", "出发（接着打刚才那一局）")
     ctx.keep_going()
 
@@ -121,9 +121,10 @@ def on_guild_select(ctx: Ctx, seen: Seen) -> None:
         tap_key(ctx, seen, "guild_select.back", "左上角的返回（还没点「出发」就到了这一页：先回迷宫首页，再照常出发）")
         return
     if s.rejoin and s.stage >= INSIDE:
-        raise Halt("回到迷宫以后点「出发」到了公会选择页，说明原来那一局已经不在了，停下")
+        raise Halt("回到迷宫以后点「出发」到了公会选择页，说明原来那一局已经不在了，停下", "lap_gone")
     if ctx.services.get("pass_block"):           # 没有进行中的一局，通行证又不够开新的
-        raise Halt("没有进行中的一局可以接着打；" + ctx.services["pass_block"])
+        raise Halt("没有进行中的一局可以接着打；" + ctx.services["pass_block"], "no_running_lap")
+    ctx.services["guild_seen"] = True            # 点了「出发」来到了这一页：没有进行中的一局，接下来的是新开的（见 loop.moved_ahead）
     ctx.keep_going()                             # 在这一页上拖着找公会是正常的，不算原地不动
     btn = ctx.eyes.guild_button(seen.img, s.guild)
     if btn is not None:
@@ -132,7 +133,7 @@ def on_guild_select(ctx: Ctx, seen: Seen) -> None:
         tap_wait(ctx, seen, btn, f"{s.guild} 的「选择」")
         return
     if not ctx.eyes.can_read():
-        halt(ctx, seen, "guild_not_found", f"公会选择页上这一屏没看到「{s.guild}」，这台电脑又没有读字的组件，没法拖着找。请先把它滑到看得见的位置")
+        halt(ctx, seen, "guild_not_found", f"公会选择页上这一屏没看到「{s.guild}」，这台电脑又没有读字的组件，没法拖着找，停下")
     view = ctx.eyes.guild_names(seen.img)
     if not view:                                 # 一个名字都没读出来：可能刚拖完画面还在动，多看两眼
         t.guild_blank += 1
@@ -194,8 +195,8 @@ def on_relic_effect(ctx: Ctx, seen: Seen) -> None:
 # ---------------------------------------------------------------- 开局三人
 def on_pick3(ctx: Ctx, seen: Seen) -> None:
     s, r, t = ctx.state, ctx.r, ctx.state.tmp
-    if s.stage < CONFIRMED:                      # 一开始游戏就停在一局刚出发、还没选开局三人的地方
-        if not ctx.opts.resume:
+    if s.stage < CONFIRMED:                      # 一开始游戏就停在一局刚出发、还没选开局三人的地方（或者公会是你自己选的）
+        if not (ctx.opts.resume or moved_ahead(ctx)):
             halt(ctx, seen, "running_lap", "游戏停在一局刚出发的「角色选择」上，这一次没点「接着打」，不动它，停下")
         ctx.log.say("      有一局刚出发、还没选开局三人：从这里接手（是哪个公会没看到，按这一次要打的公会来选人）。")
         s.stage, s.took_over, s.pass_unsure = CONFIRMED, True, True
@@ -365,7 +366,7 @@ def on_daychange(ctx: Ctx, seen: Seen) -> None:
     if rec is None or not rec.on:
         halt(ctx, seen, "daychange", "游戏换日了（每天 5 点）：点「确认」以后会回到标题画面。这一次没勾「换日 / 掉线后自己走回迷宫」，所以停在这里")
     if not rec.can_see():
-        halt(ctx, seen, "daychange", "游戏换日了，但这台电脑上读字的组件不可用，看不出标题画面和公告上写的是什么，不敢往回走，停下")
+        halt(ctx, seen, "daychange_blind", "游戏换日了，但这台电脑上读字的组件不可用，看不出标题画面和公告上写的是什么，不敢往回走，停下")
     rec.begin("游戏换日了（每天 5 点）")
     s.rejoin, s.pass_unsure = True, True         # 这一局还没真的开始的，回到迷宫首页时从头出发（见 on_lab_home）
     tap_key(ctx, seen, "daychange.ok", "确认（日期变更：游戏会回到标题画面）")

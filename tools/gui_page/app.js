@@ -165,6 +165,8 @@ function drawHero(){
   hero.addEventListener('input', savePrefsSoon);
   const eq = $('o_equip');
   if (eq) eq.addEventListener('change', equipChanged);
+  const re = $('o_recover');
+  if (re) re.addEventListener('change', recoverChanged);
   perfNote();
   drawQueue();
 }
@@ -230,7 +232,18 @@ async function equipChanged(e){
     '「自动特别装备设定」照你在游戏里选好的来：四个优先属性值按什么排、勾不勾「选择其他角色装备中的特别装备」都跟着你，工具只点「确认」。\n\n' +
     '同意工具去改这一项吗？不同意的话，这个勾会取消。');
   if (ok){ await api('/api/flag', {name: 'ex_ok'}); menu.flags.ex_ok = true; }
-  else box.checked = false;
+  else { box.checked = false; savePrefsSoon(); }      // 弹窗开着的时候已经把「勾着」记下了，要再记一次
+}
+
+// ---- 勾「换日 / 掉线后自己走回迷宫」：说清楚每日奖励这些画面都会跳过（2027-01-02 用户要的；每次勾上都说，不同意就去掉这个勾）----
+async function recoverChanged(e){
+  const box = e.target;
+  if (!box.checked) return;
+  const ok = await askBox('勾了「换日 / 掉线后自己走回迷宫」：每天 5 点换日、或者掉线以后，工具自己从标题画面走回迷宫，接着打。\n\n' +
+    '路上的每日奖励这些画面都会直接跳过：登录奖励、新年抽签、公告、生日剧情的提示。跳过的是演出，奖励照常由游戏发。\n\n' +
+    '要自己点进去领的（每日任务、礼物盒、每日免费扭蛋这些）工具不会领，记得自己去领。\n\n' +
+    '不想跳过就点「取消」，这个勾会去掉：换日、掉线时工具停下，等你自己来。');
+  if (!ok){ box.checked = false; savePrefsSoon(); }
 }
 
 // ---- 「扫描角色和练度」那一栏（2026-12-06 用户定：单独一栏，放在「统计」上面；标题后面不写当前练度）----
@@ -251,7 +264,7 @@ function drawScan(){
     '<div class="note acinfo">' + esc(cur.units ? cur.units + ' 个角色，' + shortTime(cur.updated) + ' 扫描的' : '还没扫过：先点「完整扫描」') + '</div>' +
     '<div class="btns">' + scanBtn('scan') + scanBtn('scan_continue') + '</div>' +
     (p ? '<div class="note warn">' + esc('上一次（' + p.when + '）' + p.text + '——点「继续扫描」接着扫') + '</div>' : '') +
-    '<div class="note">单独扫一项（别的不动）：</div><div class="btns">' + ['scan_units', 'scan_knight', 'scan_ex5', 'scan_alpha'].map(scanBtn).join('') + '</div>';
+    '<div class="note">单独扫一项（别的不动）：</div><div class="btns">' + ['scan_units', 'scan_one', 'scan_knight', 'scan_ex5', 'scan_alpha'].map(scanBtn).join('') + '</div>';
   setButtons();
 }
 async function loadAccounts(){ try { acc = await api('/api/accounts'); drawScan(); } catch (e) {} }
@@ -285,6 +298,25 @@ async function chooseAccount(){
   const i = await listBox('这一次用哪个练度？\n游戏里现在登的是哪个账号，就选哪个。',
     acc.list.map(x => x.name + '（' + (x.units ? x.units + ' 个角色' : '还没扫过') + '）'), Math.max(0, acc.list.findIndex(x => x.current)));
   return i < 0 ? null : acc.list[i].file;
+}
+// 单个角色练度（2027-01-02 用户要的）：每次国服更新以后第一次点才弹窗——游戏停在哪、要不要把这个角色的品级和装备用于所有角色；
+// 之后再点直接扫、只更新停着的这一个，到下一次国服更新再问一次。问过没有由后台记（扫成了才算问过，见 gui.py 的 one_ask）。
+// 返回要跑哪一项；取消、或者还没有账号数据返回空的
+async function oneKey(){
+  await loadAccounts();
+  const cur = curAcc();
+  if (!cur || !cur.units){
+    await tellBox('还没有账号数据，没地方更新。\n\n先点一次「完整扫描」，以后哪个角色练了、或者刚抽到新角色，再用「单个角色练度」只扫那一个。');
+    return '';
+  }
+  if (!acc.one_ask) return 'scan_one';
+  const i = await pickBox('请先在模拟器里点「角色」，点进要扫描的那个角色，停在右边有「装备」「才能开花」这些页签的页面。\n\n' +
+    '要把这个角色的品级和装备用于所有角色吗？\n' +
+    '· 只更新它：别的角色不动。\n' +
+    '· 用于所有角色：' + (acc.list.length > 1 ? '练度「' + cur.name + '」' : '账号') + '里 ' + cur.units +
+    ' 个角色的品级和六格装备都改成和它一样，等级、星级、专武、技能不变。适合国服更新以后、所有角色都升好了新品级的时候用。\n\n' +
+    '每次国服更新只问这一次，之后再点就直接扫、只更新停着的那个角色。', ['只更新它', '用于所有角色'], 0);
+  return i < 0 ? '' : i === 0 ? 'scan_one' : 'scan_one_all';
 }
 function noProgress(key){
   return key === 'scan_continue' && !(acc && acc.progress) ? '没有扫到一半停下的：上一次扫完了，或者停下超过 24 小时了' : '';
@@ -329,6 +361,7 @@ async function uninstallAsk(){
 }
 async function run(key){
   if (key === 'uninstall') return uninstallAsk();
+  if (key === 'scan_one' && !(key = await oneKey())) return;
   const it = find(key);
   if (it && it.confirm && !await askBox(it.confirm)) return;
   const p = acc && acc.progress;
@@ -365,6 +398,7 @@ function simWhy(key){
   if (!featNeedsSim(key) && b.state === '没接模拟' && !b.missing && !b.job) return '';
   return b.blocked;
 }
+function firstLine(t){ return String(t || '').split('\n')[0]; }      // 原因的第一行是给人看的，后面几行是它自己的日志（悬停能看到全部）
 function simStatus(b){            // 没有在跑的功能、模拟程序又没好的时候，最上面那一栏写什么
   if (!b || !b.blocked) return null;
   if (b.job === 'download' || b.job === 'sync' || b.job === 'import') return {cls: 'run', what: b.job === 'import' ? '正在导入模拟程序' : '正在下载模拟程序', doing: b.text + '，弄完才能操作'};
@@ -376,7 +410,7 @@ function simStatus(b){            // 没有在跑的功能、模拟程序又没�
     const w = b.warm || [0, 0];
     return {cls: 'run', what: '正在热身', doing: '模拟程序在读角色和关卡的资源' + (w[1] ? '（' + w[0] + '/' + w[1] + ' 场）' : '') + '，热完才能操作'};
   }
-  return {cls: 'bad', what: '没接模拟', doing: (b.reason || '模拟程序没接上') + '——点下面「模拟」那一行重新启动'};
+  return {cls: 'bad', what: '没接模拟', doing: (firstLine(b.reason) || '模拟程序没接上') + '——点下面「模拟」那一行重新启动'};
 }
 function detail(set){
   const on = set === undefined ? !document.body.classList.contains('detail') : set;
@@ -489,7 +523,7 @@ function drawSimLine(b){
   $('simline').className = cls + (act ? ' act' : '');
   let t;
   if (b.missing && !b.job) t = '没接模拟：还没有 PCRCalculator 的模拟程序——' + (dev ? '在「模拟和账号」里下载' : '点这里下载或本地导入');
-  else if (b.state === '没接模拟' && !b.job) t = '没接模拟：' + (b.reason || b.text) + (act === 'restart' ? '——点这里重新启动' : '');
+  else if (b.state === '没接模拟' && !b.job) t = '没接模拟：' + (firstLine(b.reason) || b.text) + (act === 'restart' ? '——点这里重新启动' : '');
   else t = '模拟：' + b.text;
   if (b.newer && !b.missing && b.job !== 'sync') t += '（有新版 ' + b.latest + (b.auto === 'on' ? '，会自动同步' : act === 'sync' ? '，点这里同步' : '') + '）';
   if (b.low) t += '（' + b.low + '）';          // 缓存所在的盘快满了（2026-12-27）：详细的在悬停说明里
@@ -550,7 +584,7 @@ async function simClick(){
   if (act === 'open') openSim();
   else if (act === 'download') simDownload(false);
   else if (act === 'sync') simSync();
-  else if (act === 'restart' && await askBox('模拟程序没接上：' + (b.reason || b.text) + '\n\n重新启动它吗？（要等它加载、热身，一般一两分钟）')) simRestart();
+  else if (act === 'restart' && await askBox('模拟程序没接上：' + (firstLine(b.reason) || b.text) + '\n\n重新启动它吗？（要等它加载、热身，一般一两分钟）')) simRestart();
 }
 function simRefresh(){ if (menu && menu.devmode && $('simcard').open) loadSim(); }
 function openSim(){ const c = $('simcard'); c.open = true; loadSim(); c.scrollIntoView({block: 'nearest'}); }

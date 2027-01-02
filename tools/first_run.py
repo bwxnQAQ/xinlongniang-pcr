@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from longniang_pcr import config, paths  # noqa: E402
+from longniang_pcr import config, paths, reasons  # noqa: E402
 from longniang_pcr.ops import afk as AFK, imgio, ocr  # noqa: E402
 from longniang_pcr.ops.device.device import Device, DeviceError, GameUnclear  # noqa: E402
 from longniang_pcr.ops.vision.pages import PageBook, to_norm  # noqa: E402
@@ -57,6 +57,12 @@ def mark_done(checks: dict[str, Any], how: str = "ran", root: Path | None = None
                             ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def _why(say: Any, tag: str) -> None:
+    """接在一条「×」下面：可能的原因、怎么办（reasons.py 里那个标签的）。"""
+    for line in reasons.lines(reasons.Told("", tag)):
+        say("        " + line)
+
+
 def check_env(say: Any, work: Path) -> dict[str, Any]:
     """① 运行环境：项目放在带中文的文件夹里读写图片行不行、读字的组件在不在。"""
     out: dict[str, Any] = {}
@@ -68,11 +74,22 @@ def check_env(say: Any, work: Path) -> dict[str, Any]:
         out["path"] = back is not None and back.shape == img.shape
     except Exception as e:  # noqa: BLE001
         out["path"], out["path_err"] = False, f"{type(e).__name__}: {e}"
-    say("      " + ("✓ 项目文件夹（路径里有中文）读写图片正常。" if out["path"] else
-                    f"× 在项目文件夹里读写图片出错（{out.get('path_err', '读回来的不对')}）：把整个文件夹挪到路径短一点、没有特殊符号的地方再试。"))
+    say("      " + ("✓ 项目文件夹（路径里有中文）读写图片正常。" if out["path"] else "× 在项目文件夹里读写图片出错了。"))
+    if not out["path"]:
+        say("        可能的原因：文件夹的路径太长、有特殊符号；杀毒软件不让写；硬盘满了。")
+        say("        怎么办：把整个文件夹挪到路径短一点、没有特殊符号的地方，加进杀毒软件的信任区，再试一次。")
+        say(f"        （排查用：{out.get('path_err', '读回来的图不对')}）")
     out["ocr"] = ocr.available()
-    say("      " + ("✓ 读字的组件（OCR）可用。" if out["ocr"] else
-                    f"× 读字的组件没装好（{ocr.why_missing()}）：认不了角色和敌人的名字。把这次的记录给我。"))
+    old = ocr.old_reader() if out["ocr"] else []
+    if old:                                      # 能用，可是旧版的：字库里没有几个角色名字里的字
+        out["ocr_old"] = ocr.missing_chars()
+        for line in old:
+            say("      " + line)
+        return out
+    say("      " + ("✓ 读字的组件（OCR）可用。" if out["ocr"] else "× 读字的组件没装好：认不了角色和敌人的名字。"))
+    if not out["ocr"]:
+        _why(say, "no_ocr")
+        say(f"        （排查用：{ocr.why_missing()}）")
     return out
 
 
@@ -85,8 +102,10 @@ def check_device(say: Any, log: RunLog) -> tuple[dict[str, Any], Any]:
         say(f"      × {e}。")
         return out, None
     except DeviceError as e:
-        say(f"      × 连不上模拟器：{e}")
-        say("        先把 MuMu 模拟器和游戏开起来，再点一次「开始首次设置」。MuMu 的设置里要开着「ADB 调试 / 开发者选项里的 USB 调试」。")
+        say(f"      × 连不上模拟器：{e}。")
+        for line in reasons.lines(e):
+            say("        " + line)
+        say("        弄好以后再点一次「开始首次设置」。MuMu 的设置里要开着「ADB 调试 / 开发者选项里的 USB 调试」。")
         return out, None
     img = None
     try:
@@ -102,7 +121,9 @@ def check_device(say: Any, log: RunLog) -> tuple[dict[str, Any], Any]:
         out["shot_ok"] = img is not None and float(np.asarray(img).std()) > 2.0
         say("      " + ("✓ 截得到画面。" if out["shot_ok"] else "× 截到的画面是一片纯色：模拟器是不是最小化了、或者还在启动？把它打开放着再试。"))
         out["touch_ok"] = bool(getattr(dev, "can_touch", False))
-        say("      " + ("✓ 触摸接口可用。" if out["touch_ok"] else "× 没有能用的触摸接口：工具点不了游戏。原因和办法看上面带「!」的几行；还不行把这次的记录给我。"))
+        say("      " + ("✓ 触摸接口可用。" if out["touch_ok"] else "× 没有能用的触摸接口：工具点不了游戏。"))
+        if not out["touch_ok"]:
+            _why(say, "no_touch")
         if out["shot_ok"]:
             log.shot(img, "first_run", png=True)
     finally:
@@ -128,7 +149,9 @@ def check_reading(say: Any, img: Any) -> dict[str, Any]:
         if items:
             say(f"      ✓ 整张图找字：读到 {len(items)} 段（比如「{items[0][0][:12]}」）。")
         elif note:
-            say(f"      × 整张图找字没读成：{note}。走格子、打战斗不受影响；挂机时「换日 / 掉线以后自己走回迷宫」和「读战利品清单上的名字」会受影响。把这次的记录给我。")
+            say("      × 整张图找字没读成。走格子、打战斗不受影响；挂机时「换日 / 掉线以后自己走回迷宫」和「读战利品清单上的名字」会受影响。")
+            _why(say, "no_ocr")
+            say(f"        （排查用：{note}）")
         else:
             say("      · 整张图找字：这个画面上一段字都没读到（画面上本来没字的话是正常的）。")
     return out
@@ -140,11 +163,11 @@ def check_afk(say: Any, cfg: dict[str, Any]) -> dict[str, Any]:
     out["keep_awake"] = AFK.keep_awake(True)
     AFK.keep_awake(False)
     say("      " + ("✓ 运行期间不让电脑自己睡眠：管用（屏幕照样可以关）。" if out["keep_awake"] else
-                    "× 不让电脑睡眠在这台电脑上不管用：挂机前自己把 Windows 的「睡眠」改成「从不」。"))
+                    "× 不让电脑睡眠在这台电脑上不管用（可能是电源设置由管理员或者别的软件管着）：挂机前自己把 Windows 的「睡眠」改成「从不」。"))
     out["toast"] = NT.toast("新龙娘pcr · 首次设置", "这是一条测试通知：看到它，说明跑完 / 停下的时候你能收到。") if bool(cfg.get("notify", True)) else None
     say("      " + ("· 通知在设置里关着（notify: false），没有发。" if out["toast"] is None else
                     "✓ 右下角发了一条测试通知。没看到的话，多半是 Windows 的「请勿打扰」开着——不影响别的，只是跑完没有提醒。" if out["toast"] else
-                    "× 通知没发出去。不影响别的，只是跑完没有提醒。"))
+                    "× 通知没发出去（可能是 Windows 的通知关着：设置 → 系统 → 通知）。不影响别的，只是跑完没有提醒。"))
     return out
 
 

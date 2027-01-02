@@ -259,6 +259,38 @@ class GameData:
         return cls.from_json(path.read_text(encoding="utf-8"))
 
 
+# ---------------------------------------------------------------- 国服是不是又更新了一次
+UPDATE_DAYS = 20                   # 两版数据的日期隔了这么多天：中间一定更新过（国服一个月左右一次大更新）
+
+
+def update_mark(gd: "GameData | None") -> dict[str, str] | None:
+    """这一版国服数据的记号：{"cn": 数据版本, "promo": 品级和装备的指纹}。记着它，下次拿新的来比（见 is_new_update）。
+    指纹取编号最小的三个角色的：品级和装备一动就是全体一起动，新来的角色不影响它们。"""
+    if gd is None:
+        return None
+    first = sorted(int(u) for u in gd.fp)[:3]
+    return {"cn": str(gd.version), "promo": "-".join(str((gd.fp.get(u) or {}).get("promo") or "") for u in first)}
+
+
+def is_new_update(old: dict[str, str] | None, new: dict[str, str] | None) -> bool:
+    """从 old 到 new，国服是不是更新过一次（「单个角色练度」每次国服更新只问一遍用，2027-01-02 用户定）。
+    数据版本号一变不能就当成更新：一次更新前后两天会连着换好几版（12-30 13:59、21:45、12-31 15:12、15:36），都是小修补。
+    所以看两样：品级、装备的数据变了（大更新都会动），或者两版隔了 UPDATE_DAYS 天以上。没记过 = 是；认不出现在是哪一版 = 当成没更新。"""
+    import datetime
+
+    if not old:
+        return True
+    if not new or new.get("cn") == old.get("cn"):
+        return False
+    if old.get("promo") and new.get("promo") and old["promo"] != new["promo"]:
+        return True
+    try:
+        a, b = (datetime.datetime.strptime(str(d.get("cn"))[:8], "%Y%m%d") for d in (old, new))
+    except ValueError:
+        return False
+    return (b - a).days >= UPDATE_DAYS
+
+
 # ---------------------------------------------------------------- 从数据库读
 
 def _rows(c: sqlite3.Connection, sql: str, *args) -> list[sqlite3.Row]:

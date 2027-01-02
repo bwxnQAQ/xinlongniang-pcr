@@ -12,7 +12,7 @@ OCR 是可选的：没装、模型没下载下来、或者中途出错，一律�
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
@@ -26,6 +26,8 @@ _line_fails = 0
 _items_error = ""           # “带位置的读字”最近一次为什么没读成（写进记录里：真机上它一段字都没读回来，当时没留下原因）
 _items_checked = False      # “一段都没读到”的时候，已经拿不带位置的读法核对过一次了
 _raw: Callable[[np.ndarray], Any] | None = None      # 读字组件原样的结果（只在核对的时候用）
+_engine: Any = None                                  # 读字组件本身（只用来看它的字库，见 missing_chars）
+_chars: frozenset[str] | None = None                 # 它认得的字（看过一次就记住）
 context: dict[str, Any] = {}      # 正在读哪一块、用的哪种读法（自测里的假 OCR 靠它知道该回什么；排查时也有用）
 LINE_MIN_SCORE = 0.45             # 单行读法的把握低于这个就当没读出来
 MAX_THREADS = 4                   # 读字最多用几个线程（见 _fewer_threads）
@@ -164,7 +166,7 @@ def _fewer_threads() -> None:
 
 
 def _load() -> None:
-    global _reader, _liner, _itemizer, _state, _error, _raw
+    global _reader, _liner, _itemizer, _state, _error, _raw, _engine
     if os.environ.get("LNPCR_NO_OCR"):                              # 自测：不装真的读字组件。装了的电脑上一条自测要读几千次字、跑十几分钟，
         _state, _error = "missing", "自测时不用真的读字组件"          # 而且结果会跟着这台电脑装没装变——自测要的是哪儿跑都一样
         return
@@ -188,6 +190,7 @@ def _load() -> None:
             if "rapidocr" in name.lower():
                 logging.getLogger(name).setLevel(logging.ERROR)
         full = _full_call(engine)
+        _engine = engine
         _reader = lambda img: _texts(full(img))          # noqa: E731
         _itemizer = lambda img: _items(full(img))        # noqa: E731
         _raw = full
@@ -268,6 +271,68 @@ def items_problem() -> str:
 
 def why_missing() -> str:
     return _error
+
+
+def why_text() -> str:
+    """接在「读字的组件没装好」后面的原文（排查用）；没有就是空串。"""
+    return f"（{_error}）" if _error else ""
+
+
+# ---------------------------------------------------------------- 字库里有没有要读的字
+# 2026-12-28、2027-01-01 一位玩家：用的是旧版读字组件（rapidocr-onnxruntime 1.4.4，PP-OCRv4，6623 个字），字库里没有「咲」「栞」「瑠」「菈」，
+# 名字里带这几个字的角色怎么也读不出来。工具自己装的是 rapidocr 3.x（PP-OCRv6，18708 个字），都有。
+PROBE = "咲栞瑠菈"
+
+
+def _find_chars(obj: Any, depth: int = 0, seen: set[int] | None = None) -> Any:
+    """在读字组件里面找它的字库（名字叫 character 的一长串字）。各版本放的地方不一样，一层一层找。"""
+    seen = set() if seen is None else seen
+    if id(obj) in seen or depth > 5:
+        return None
+    seen.add(id(obj))
+    c = getattr(obj, "character", None)
+    if isinstance(c, (list, tuple)) and len(c) > 1000:
+        return c
+    for v in list(getattr(obj, "__dict__", {}).values()):
+        if hasattr(v, "__dict__"):
+            got = _find_chars(v, depth + 1, seen)
+            if got is not None:
+                return got
+    return None
+
+
+def missing_chars(text: str = PROBE) -> str:
+    """text 里有哪些字是它的字库里没有的（怎么也读不出来）。读字组件不在、看不出它的字库时返回空串。"""
+    global _chars
+    if not available() or _engine is None:
+        return ""
+    if _chars is None:
+        try:
+            c = _find_chars(_engine)
+            if c is None and _liner is not None:         # 新版的认字模型第一次用到时才加载：让它认一小条空白
+                _liner(np.full((48, 160, 3), 255, np.uint8))
+                c = _find_chars(_engine)
+            _chars = frozenset(c or ())
+        except Exception:  # noqa: BLE001 —— 看不出来就当没有这回事，不影响读字
+            _chars = frozenset()
+    return "".join(sorted({t for t in text if t not in _chars and not t.isspace()})) if _chars else ""
+
+
+def old_reader(names: Iterable[str] = ()) -> list[str]:
+    """读字组件的字库缺了要读的字：给人看的几行（出了什么事、可能的原因、怎么办）。没有这回事返回空的。
+    names：这次要认的名字（游戏资料里的角色、遗物）；不给就拿 PROBE 那几个字看。"""
+    import sys
+
+    names = [str(n) for n in names]
+    lost = missing_chars("".join(names) or PROBE)
+    if not lost:
+        return []
+    who = [n for n in names if any(c in n for c in lost)]
+    return [f"※ 读字的组件是旧版的，字库里没有{''.join('「' + c + '」' for c in lost)}，"
+            + (f"{'、'.join(who[:3])}{'等 ' + str(len(who)) + ' 个' if len(who) > 3 else ''}名字" if who else "带这些字的名字") + "读不出来，只能靠头像认。",
+            f"  可能的原因：这一次不是双击 新龙娘pcr.exe 打开的，用了电脑上另装的 Python（{sys.executable}）。",
+            "  怎么办：关掉工具，双击 新龙娘pcr.exe 打开。一直是这样打开的话，把 %LOCALAPPDATA%\\longniang-pcr\\venv 这个文件夹和 "
+            "%LOCALAPPDATA%\\xinlongniang-pcr\\deps_ok.json 删掉，再双击 新龙娘pcr.exe，它会重新装好（要联网，几分钟）。"]
 
 
 def line_mode() -> str:

@@ -17,6 +17,7 @@ from typing import Any
 from longniang_pcr.ops import afk as AFK
 from longniang_pcr import config, paths
 from longniang_pcr.ui import console
+from longniang_pcr import reasons as RS
 from longniang_pcr.ops import ocr
 from longniang_pcr.maze import guilds as GD
 from longniang_pcr.ops import hands as HD
@@ -60,10 +61,11 @@ def load_account(log: RunLog) -> Account | None:
                 "模拟要知道账号里有哪些角色、练到什么程度。")
         return None
     except (OSError, ValueError, KeyError, TypeError) as e:
-        log.say(f"  × 账号数据读不了（{type(e).__name__}: {e}）。在「扫描角色和练度」那一栏重新点「完整扫描」。")
+        log.say("  × 账号数据读不了。可能的原因：上一次写到一半电脑断电、程序被关掉，文件坏了。怎么办：在「扫描角色和练度」那一栏重新点「完整扫描」。"
+                f"（排查用：{type(e).__name__}: {e}）")
         return None
     if not acc.units:
-        log.say("  × 账号数据里一个角色都没有。在「扫描角色和练度」那一栏重新点「完整扫描」。")
+        log.say("  × 账号数据里一个角色都没有。可能的原因：上一次扫描没读到角色就停了。怎么办：在「扫描角色和练度」那一栏重新点「完整扫描」。")
         return None
     return acc
 
@@ -80,7 +82,7 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
             log.say(f"    模拟程序还在准备（{waited:.0f} 秒）……")
     if not sim.start(tick=tick):
         log.say(f"  × 没接模拟：{sim.status.reason}")
-        log.say("    还没有训练数据，编队只问判断模块、判断模块只问模拟，所以这一项做不了。看一下界面上方「模拟」那一行（还没有模拟程序、没接上的时候点它）。")
+        log.say("    派谁上场、选哪一项都要先模拟，所以这一项做不了。怎么办：点界面上方「模拟」那一行（还没有模拟程序就下载，没接上就重新启动），变绿了再开始。")
         sim.close()
         return None
     st = sim.status
@@ -113,6 +115,8 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
         ok = sim.warm_up(account, difficulty, progress=prog, stop=stopped)
     except SimDown as e:
         log.say(f"  × 模拟程序热身没做完：{e}")
+        for line in RS.lines(e):
+            log.say("    " + line)
         if sim.net is not None and sim.net.files:
             log.say(f"    这一次已经下好的（{sim.net.files} 个文件，{SZ.mb(sim.net.bytes)} MB）存在电脑上了，下次不用再下。")
         sim.close()
@@ -124,8 +128,7 @@ def start_sim(cfg: dict[str, Any], log: RunLog, account: Account) -> Simulator |
     if sim.warm_report is not None and sim.warm_report.text():
         log.say(f"  热身：{sim.warm_report.text()}")
     if sim.warm_failed:
-        log.say(f"  ! 热身里有 {sim.warm_failed} 场没打成（资源没下下来：{sim.net.why if sim.net else ''}）。"
-                "不挡着开打，真用到那几个角色时模拟程序会再下。")
+        log.say(f"  ! 热身里有 {sim.warm_failed} 场没打成：{RS.of_warm(sim.net.why if sim.net else '')}不挡着开打，真用到那几个角色时模拟程序会再下。")
     return sim
 
 
@@ -252,6 +255,16 @@ def ex_exclude(opts: RunOptions, dev: Any, human: Any, log: RunLog, stop: Any) -
     return opts
 
 
+def moved_clue(hands: Any) -> str:
+    """停下的时候：这一次运行里你动过模拟器的话，放在「可能的原因」最前面（不算读画面猜出来的那几次）。"""
+    last = getattr(hands, "pressed", None)
+    n = len(getattr(hands, "waits", None) or []) - int(getattr(hands, "guessed", 0) or 0)
+    if not n or last is None:
+        return ""
+    mins = max(0.0, hands.clock() - last) / 60
+    return f"这一次运行里你动过 {n} 次模拟器（最近一次是 {'刚才' if mins < 2 else f'{mins:.0f} 分钟前'}）" + ("，多半和这个有关" if mins < 10 else "")
+
+
 def main(argv: list[str] | None = None, soak: int = 0) -> int:
     """soak：只在开发时用的连跑测试——不用门票，走到最终首领跟前就撤退再来，连着成这么多次才算完。"""
     console.setup()
@@ -278,10 +291,14 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
     if sim is None:
         log.close()
         return 1
+    # 先加载读字的组件、再连 MuMu：MuMu 的接口带着一份旧的运行库时，反过来会让整个程序崩掉（代码 3221225477，2026-12-08、12-11、2027-01-01 三位玩家）
+    if ocr.available() and sim.gamedata is not None:
+        for line in ocr.old_reader([u.name for u in sim.gamedata.units.values() if u.playable] + [str(r.name) for r in sim.gamedata.relics.values()]):
+            log.say("  " + line)
     try:
         dev = Device.open(log)
     except DeviceError as e:
-        log.say(f"  × {'' if isinstance(e, GameUnclear) else '连不上模拟器：'}{e}")
+        RS.tell(log.say, e, head="× 分不清用哪个公主连结" if isinstance(e, GameUnclear) else "× 连不上模拟器")
         sim.close()
         log.close()
         return 1
@@ -290,7 +307,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         log.say(line)
     log.event("device", **d)
     if not dev.can_touch:
-        log.say("  × MuMu 的触摸接口没连上，这一项做不了（工具只用这个接口点，不用别的办法）。")
+        RS.tell(log.say, RS.Told("MuMu 的触摸接口没连上，这一项做不了（工具只用这个接口点，不用别的办法）", "no_touch"), head="× 点不了游戏")
         dev.close()
         sim.close()
         log.close()
@@ -384,13 +401,13 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         log.say("  这一局还在进行中：不想要这一局，在地图上手动点「撤退（无报酬）」即可，门票不会少。")
         log.event("stopped", why=str(e))
     except JudgeDown as e:
-        out.ending, code = f"停下了：{e}", 1
-        log.say(f"\n  停下了：{e}")
+        out.ending, code = f"停下了：{RS.first(e)}", 1
+        RS.tell(log.say, e)
         log.say("  游戏停在当前画面，没有继续点。这一局还在进行中：不想要这一局，在地图上手动点「撤退（无报酬）」即可，门票不会少。")
         log.event("halt", why=str(e))
     except Halt as e:
         out.ending, code = f"停下了：{e}", 1
-        log.say(f"\n  停下了：{e}")
+        RS.tell(log.say, e, before=moved_clue(hands))
         log.say("  游戏停在当前画面，没有继续点。这一局还在进行中：不想要这一局，在地图上手动点「撤退（无报酬）」即可，门票不会少。")
         log.event("halt", why=str(e))
         log.dump_recent("halt")
@@ -399,7 +416,7 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         log.say("\n  已停止（Ctrl+C）。这一局还在进行中，需要的话手动撤退。")
     except DeviceError as e:
         out.ending, code = f"设备出错：{e}", 1
-        log.say(f"\n  × 设备出错：{e}")
+        RS.tell(log.say, e, head="× 设备出错")
     except Exception as e:  # noqa: BLE001 —— 程序自己的错：写进记录再停，别让它只在黑窗口里闪一下
         out.ending, code = f"工具自己出错了：{type(e).__name__}", 1
         log.crash(e)
@@ -426,7 +443,8 @@ def main(argv: list[str] | None = None, soak: int = 0) -> int:
         if hands is not None:
             hands.stop()
             if hands.waits:
-                log.say(f"  这一次运行里你自己动手点过模拟器，工具停手让了 {len(hands.waits)} 次，一共 {sum(hands.waits):.0f} 秒。")
+                log.say(f"  这一次运行里你自己动手点过模拟器，工具停手让了 {len(hands.waits)} 次，一共 {sum(hands.waits):.0f} 秒"
+                        + (f"（其中 {hands.guessed} 次没看到你按鼠标，是画面自己变了、像有人在动）" if hands.guessed else "") + "。")
         if runner.hand_asks:
             log.say(f"  这一次运行里有 {len(runner.hand_asks)} 个画面认不出来、是你手动点过去的（一共等了 {sum(runner.hand_asks):.0f} 秒）。")
         if runner.press_held:

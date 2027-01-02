@@ -6,7 +6,8 @@
 只做这几件事，别的一概不碰：
 - 「日期变更」、连接出错这类系统弹窗：点「确认」/「重试」；
 - 标题画面：点一下画面中间进游戏；
-- 进游戏路上的登录奖励、公告：点「跳过」/「关闭」，或者点一下画面中间翻过去；
+- 进游戏路上的登录奖励、公告：点「跳过」/「关闭」（右上角只有 ▶▶ 图标的也算「跳过」），或者点一下画面中间翻过去；
+- 新年的「幸运抽签」（登录奖励的一种，每天一次、最多 7 次；2027-01-02 用户要的）：按住签筒往下拖、松手；没成就点 ▶▶、拖得远一点，轮着来，直到画面换掉；
 - 问要不要「前往…」的提示（换日后主页上的「生日剧情解锁」：取消 / 前往剧情）：点「取消」，哪儿都不去（「今后不再显示」那个勾不碰）；
 - 看到最下面那排导航：点「冒险」（之后的「冒险」页、迷宫首页是工具本来就认识的页面，走原来的路）。
 画面上出现 密码 / 验证码 / 实名 / 支付 / 充值 这些字：马上停，交给人（不替你登录、不过验证、不碰付费）。
@@ -76,13 +77,23 @@ IN_RUN = ("close", "skip", "info", "goaway", "relic_result", "battle_resume", "s
 BATTLE_PAGES = ("battle",)                      # 最后认出的页面是这些：还在战斗里，整页的通用办法不动手（战斗中只点全 SET 和四倍速）
 FG_AFTER, FG_GAP = 8.0, 10.0                    # 画面连着这么久认不出才去问系统“游戏还在不在前台”；两次询问至少隔这么久
 ACT_GAP = 2.5                                   # 认不出的画面至少等这么久再动手（弹窗有弹出动画，加载有一闪而过的画面）
+# 右上角的「跳过」按钮：登录奖励这类演出上没有字，只有两个三角加一竖（▶▶|），白底蓝色（2027-01-02 新年「幸运抽签」的截图，1280×720 量的）
+ICON_AREA = (1080, 0, 200, 130)                 # 在这一块里找
+ICON_BTN = (-21.0, -17.0, 90.0, 62.0)           # 找到的图形左上角 → 整个按钮的范围
+ICON_THR = 0.8                                  # 抽签那张 0.94；别的 169 张真机截图最高 0.65
+ICON_TRIES = 2                                  # 同一个画面上点 ▶▶ 连着这么多下都没换掉：改成点一下画面中间，轮着来
+DRAW = "抽签"                                   # 新年登录奖励「幸运抽签」：签筒上竖着写的字
+SHOTS_MAX = 6                                   # 走回迷宫的路上，要翻过去的画面一次运行最多存这么多张原图（下次照着认）
 
 
 @dataclass
 class Act:
-    kind: str                                   # daychange / retry / neterr / download / resume / title / skip / close / info / cancel / goaway / nav / lab / poke / wait（不点，只是等）
+    kind: str                                   # daychange / retry / neterr / download / resume / title / skip / close / info / cancel / goaway / nav / lab / poke / draw（新年抽签）/ wait（不点，只是等）
     label: str
     box: NBox
+    to: tuple[float, float] | None = None       # 给了 = 不是点，是按住 box 的中间拖到这里再松手
+    seconds: float | None = None                # 拖多久（不写 = 照距离算）
+    hold: float | None = None                   # 拖到头按住不动多久再松手
 
 
 @dataclass
@@ -137,6 +148,67 @@ def _find(texts: list[tuple[str, tuple[int, int, int, int]]], words: tuple[str, 
     return None
 
 
+_ICON: Any = None
+
+
+def _icon_shape() -> Any:
+    """▶▶| 的样子（灰度，48×32）：照截图量的尺寸画一个，不用另外存图。"""
+    global _ICON
+    if _ICON is None:
+        import cv2
+        import numpy as np
+
+        k = 8                                        # 先画大八倍再缩回来，边上才平滑
+        im = np.full((32 * k, 48 * k), 244, np.uint8)
+        for x0, x1 in ((5.6, 21.9), (22.2, 38.6)):
+            cv2.fillPoly(im, [np.int32(np.array([[x0, 5.2], [x0, 27.0], [x1, 16.1]]) * k)], 152)
+        cv2.rectangle(im, (int(38.4 * k), int(5.2 * k)), (int(42.2 * k), int(27.0 * k)), 152, -1)
+        _ICON = cv2.GaussianBlur(cv2.resize(im, (48, 32), interpolation=cv2.INTER_AREA), (0, 0), 0.8)
+    return _ICON
+
+
+def skip_icon(img: Any) -> NBox | None:
+    """右上角有没有只画着 ▶▶| 的「跳过」按钮（见 ICON_AREA）。有就返回按钮的范围。"""
+    import cv2
+
+    x, y, w, h = ICON_AREA
+    part = to_norm(img)[y:y + h, x:x + w]
+    if part.shape[0] < 32 or part.shape[1] < 48 or float(part.std()) < 1.0:
+        return None
+    _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), _icon_shape(), cv2.TM_CCOEFF_NORMED))
+    if score < ICON_THR:
+        return None
+    mid = part[at[1] + 13:at[1] + 19, at[0] + 8:at[0] + 16].reshape(-1, 3).mean(axis=0)       # 第一个三角里面：要是蓝的
+    if not (mid[0] > 190 and mid[0] - mid[2] > 60):
+        return None
+    return (x + at[0] + ICON_BTN[0], y + at[1] + ICON_BTN[1], ICON_BTN[2], ICON_BTN[3])
+
+
+def new_year_draw(texts: list[tuple[str, tuple[int, int, int, int]]], icon: NBox | None, drawn: int) -> Act | None:
+    """新年登录奖励「幸运抽签」（2027-01-02 用户发的截图：换日以后卡在这里）：画面中间一个签筒，旁边一只手一上一下地指着它，右上角 ▶▶。
+    怎么抽是照着两个人录的像定的，一共看了 7 次（bilibili av81558398，日服 2020 年 3 次；YouTube DeRaV1-ASdM，日服 2023 年 4 次）：
+    按住签筒，往下拖 200 像素左右（半秒），停一下抬手，筒就翻过来、掉出一支签，签文自己展开，再点一下就完了。
+    只点一下不行：筒变大一点又回去，还在这一页——那位玩家就是这么卡住的（以前工具点的是画面中间，正好点在签筒上）。
+    第 1 下照录像里那样拖；没成就点 ▶▶（录像里没人点过，不知道管不管用）；再没成就拖得远一点、慢一点，三种轮着来。
+    奖励登录时就给了，这里只是演出。上面有「关闭」「确认」这些字的按钮时不归这里管（照原来的规矩关掉）。"""
+    at = next((b for t, b in texts if DRAW in t), None)
+    if at is None:
+        singles = [b for t, b in texts if t in ("幸", "运", "抽", "签")]                 # 竖着的字被拆成一个一个的
+        if len(singles) >= 3:
+            x0, y0 = min(b[0] for b in singles), min(b[1] for b in singles)
+            at = (x0, y0, max(b[0] + b[2] for b in singles) - x0, max(b[1] + b[3] for b in singles) - y0)
+    if at is None or _find(texts, ("关闭", "跳过", "下一步") + OKAY) is not None:
+        return None
+    x, y, w, h = at
+    cx, top = x + w / 2.0, y + h * 0.2                # 按在字的上半截（签筒上半截，录像里都按在这里）
+    grip: NBox = (cx - 12.0, top - 12.0, 24.0, 24.0)
+    ways = [Act("draw", "按住签筒往下拖一下再松手（新年抽签）", grip, to=(cx - 50.0, min(680.0, top + 220.0)), seconds=0.5, hold=0.25)]
+    if icon is not None:
+        ways.append(Act("draw", "▶▶（新年抽签：跳过演出）", icon))
+    ways.append(Act("draw", "按住签筒拖远一点再松手（新年抽签）", grip, to=(cx - 110.0, min(690.0, top + 340.0)), seconds=1.0, hold=0.5))
+    return ways[drawn % len(ways)]
+
+
 def calm_text(faint: str) -> str:
     """查 NO_SCREEN 用的全文：去掉只是名字的「强化型」「（强化）」。"""
     for w in CALM_WORDS:
@@ -186,10 +258,11 @@ def screen_act(texts: list[tuple[str, tuple[int, int, int, int]]], faint: str) -
 
 def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bool, recovering: bool,
            poke_ok: bool, generic_ok: bool = False, bar_y: float | None = None, screen_ok: bool = False,
-           title_ok: bool = True) -> Act | Block | None:
+           title_ok: bool = True, icon: NBox | None = None, step: int = 0, drawn: int = 0) -> Act | Block | None:
     """看着读到的字决定点哪里。items = 文字识别的结果（1280×720 坐标）；dialog = 画面上有蓝色标题栏的对话框；
     recovering = 正在从游戏外面往迷宫走；poke_ok = 现在可以“点一下画面中间”；bar_y = 最上面那个对话框标题栏的 y。拿不准返回 None。
     screen_ok = 一局里面整页认不出来，可以照通用办法动手（见 screen_act）；title_ok = 认标题画面（「走回迷宫」没开时不认，免得当成要走回去）。
+    icon = 右上角的 ▶▶ 按钮在哪（见 skip_icon，没有是 None）；step = 有 ▶▶ 的演出画面上已经动过几下（点 ▶▶、点中间轮着来）；drawn = 签筒上动过几下。
 
     对话框一个压一个的时候（比如在「公会选择确认」上点「出发」弹出“连接出错”），底下那个对话框的字照样读得到——
     它写着“将消耗 1 张迷宫通行证”，它的「取消」按钮也还看得见。所以给了 bar_y 就只看最上面这个对话框自己的范围：
@@ -199,6 +272,10 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
     for w in BLOCK:
         if w in faint:
             return Block(f"画面上有「{w}」两个字")
+    if recovering:                                                                   # 放在对话框前面：天空的蓝色会被当成标题栏
+        act = new_year_draw([(_clean(t), b) for t, b, s in items if s >= 0.5 and _clean(t)], icon, drawn)
+        if act is not None:
+            return act
     if dialog and bar_y is not None:                                                 # 只留最上面这个对话框范围里的字
         top, bottom = float(bar_y) - DIALOG_PAD, NORM_H - float(bar_y) + DIALOG_PAD
         items = [i for i in items if top <= i[1][1] + i[1][3] / 2.0 <= bottom]
@@ -284,6 +361,8 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
     b = _find(texts, ("关闭",))
     if b is not None:                                # 先关弹窗再点导航：主页 / 冒险页自己没有「关闭」，看得见它就说明上面盖着东西，导航点了也没用
         return Act("close", "关闭（回迷宫路上的公告）", _pad(b))
+    if icon is not None and (step < ICON_TRIES or step % (ICON_TRIES + 1) != ICON_TRIES):      # 没有字的「跳过」按钮：点两下没换掉就点一下中间，再接着来
+        return Act("skip", "▶▶（右上角的跳过）", icon)
     act = go_away(texts, joined)                     # 盖在主页上的「生日剧情解锁」这类提示（对话框的标题栏没认出来时也照样认）
     if act is not None:
         return act
@@ -302,7 +381,7 @@ def decide(items: list[tuple[str, tuple[int, int, int, int], float]], dialog: bo
 
 
 BLIND = ("这台电脑上读字的组件没装好（或者这一下没读成）：我看不出画面上写的是什么——有没有密码、验证码、实名、支付、充值这些字——"
-         "所以不替你点画面走回迷宫，停下交给你。在界面上点一次「准备运行环境」再试")
+         "所以不替你点画面走回迷宫，停下交给你")
 
 
 PAUSE_CUES = ("主菜单", "放弃")   # 战斗里的暂停菜单（主菜单：进行中战斗 / 队伍情况 / 战斗设定；返回 / 设定 / 放弃）
@@ -352,6 +431,9 @@ class Recovery:
         self.last_act = 0.0
         self.blind = 0                              # 连着几次没读成字
         self.nav_streak = 0                         # 连着几次想点导航上的「冒险」
+        self.steps, self.steps_at = 0, 0.0          # 认出下一个页面以前，在演出画面上（新年抽签、▶▶）动过几下、最后一下是什么时候
+        self.draws = 0                              # 其中在签筒上动过几下
+        self.saved = 0                              # 走回迷宫的路上存了几张原图
         self.wait_since, self.wait_said = 0.0, False     # 下载进度从什么时候开始等的
         self.log: list[str] = []                # 这一次运行里处理过什么（给最后的小结用）
 
@@ -362,10 +444,10 @@ class Recovery:
         if not self.recovering:
             self.episodes += 1
             if self.episodes > MAX_EPISODES:
-                raise Halt(f"这一次运行里已经从游戏外面走回迷宫 {MAX_EPISODES} 次了（{why}），不太对劲，停下")
+                raise Halt(f"这一次运行里已经从游戏外面走回迷宫 {MAX_EPISODES} 次了（{why}），不太对劲，停下", "afk_episodes")
             self.pokes, self.last_poke, self.nav_streak = 0, 0.0, 0
             self.r.limits.max_seconds += EPISODE_SECONDS      # 走回来这段路不占原来的时间额度
-            self.r.log.say(f"      —— {why}：我自己走回迷宫（标题画面 → 主页 → 冒险 → 黎明界迷宫），这段路上只点「确认」「跳过」「关闭」「冒险」和画面中间 ——")
+            self.r.log.say(f"      —— {why}：我自己走回迷宫（标题画面 → 主页 → 冒险 → 黎明界迷宫），这段路上只点「确认」「跳过」「关闭」「冒险」和画面中间，碰到新年抽签就拖一下签筒 ——")
             self.r.log.event("recover_begin", why=why, episode=self.episodes)
             self.log.append(why)
         self.recovering, self.why = True, why
@@ -387,6 +469,8 @@ class Recovery:
             return False
         if float(getattr(self.r, "known_at", 0.0) or 0.0) > self.streak_t:
             self.streak = 0                          # 上一下之后认出过页面：重新数
+        if float(getattr(self.r, "known_at", 0.0) or 0.0) > self.steps_at:
+            self.steps = self.draws = 0
         dialog = seen.res.bar_y is not None
         items = read_screen(seen.img)
         if items is None:                            # 看不见字：不点。正在往回走的话连着几次都看不见就停下说明
@@ -395,7 +479,7 @@ class Recovery:
             if self.recovering and self.blind >= BLIND_MAX:
                 self.r.log.shot(seen.img, "afk_blind", png=True)
                 self.r.log.event("halt", why="afk_blind", n=self.blind)
-                raise Halt(BLIND)
+                raise Halt(BLIND, "afk_blind")
             return False
         self.blind = 0
         gap = POKE_GAPS[min(self.pokes, len(POKE_GAPS) - 1)]
@@ -404,7 +488,7 @@ class Recovery:
         screen_ok = (self.generic_on and not dialog and not self.recovering and waited >= SCREEN_AFTER and self.screen_acts < SCREEN_MAX
                      and self.streak < SCREEN_STEPS and getattr(self.r, "last_page", "") not in BATTLE_PAGES)
         act = decide(items, dialog, self.recovering, poke_ok, generic_ok, bar_y=seen.res.bar_y if dialog else None,
-                     screen_ok=screen_ok, title_ok=self.on)
+                     screen_ok=screen_ok, title_ok=self.on, icon=skip_icon(seen.img) if self.recovering else None, step=self.steps, drawn=self.draws)
         if isinstance(act, Act) and not self.on and act.kind not in IN_RUN:
             act = None                               # 「走回迷宫」没开：换日、掉线、标题画面这类照旧等着请你来
         if isinstance(act, Act) and act.kind in ("screen_tap", "screen_poke") and not self._game_in_front():
@@ -419,7 +503,7 @@ class Recovery:
         if isinstance(act, Act) and act.kind == "wait":      # 下载进度：不点，接着等（最多 WAIT_TIMEOUT 秒）
             self.wait_since = self.wait_since or now
             if now - self.wait_since > WAIT_TIMEOUT:
-                raise Halt(f"数据下载了 {WAIT_TIMEOUT / 60:.0f} 分钟还没下完，停下交给你")
+                raise Halt(f"数据下载了 {WAIT_TIMEOUT / 60:.0f} 分钟还没下完，停下交给你", "afk_download")
             if not self.wait_said:
                 self.wait_said = True
                 self.r.log.say("      …游戏在下载数据，等它下完")
@@ -435,14 +519,16 @@ class Recovery:
         if isinstance(act, Block):
             shot = self.r.log.shot(seen.img, "afk_block", png=True)
             self.r.log.event("halt", why="afk_block", note=act.why, shot=shot, texts=texts)
-            raise Halt(f"{act.why}，停下交给你" if "维护" in act.why or "更新客户端" in act.why else f"{act.why}（登录、验证、付费这类画面我不碰），停下交给你")
+            if "维护" in act.why or "更新客户端" in act.why:
+                raise Halt(f"{act.why}，停下交给你", "afk_maintain")
+            raise Halt(f"{act.why}（登录、验证、付费这类画面我不碰），停下交给你", "afk_login")
         if act.kind in ("neterr", "retry"):          # “重试”是原地再试一次，不算回到游戏外面；点「确认」的那种才会退回标题画面
             self.net_times = [t for t in self.net_times if now - t < NET_WINDOW] + [now]
             if len(self.net_times) >= NET_MAX:
                 self.r.log.shot(seen.img, "afk_net", png=True)
-                raise Halt(f"连接出错的弹窗 {NET_WINDOW / 60:.0f} 分钟里出了 {len(self.net_times)} 次，网络多半真有问题，停下")
+                raise Halt(f"连接出错的弹窗 {NET_WINDOW / 60:.0f} 分钟里出了 {len(self.net_times)} 次，网络多半真有问题，停下", "afk_net")
         if self.acts >= MAX_ACTS:
-            raise Halt(f"处理系统弹窗 / 回迷宫的路上已经点了 {MAX_ACTS} 下还没走回去，停下")
+            raise Halt(f"处理系统弹窗 / 回迷宫的路上已经点了 {MAX_ACTS} 下还没走回去，停下", "afk_acts")
         if act.kind in ("daychange", "neterr", "title") and not self.recovering:
             self.begin({"daychange": "游戏换日了（每天 5 点）", "neterr": "和服务器的连接出了问题", "title": "游戏回到了标题画面"}[act.kind])
         if act.kind == "retry" and not self.recovering:
@@ -463,9 +549,19 @@ class Recovery:
             what = "点了「" + act.label.split("（")[0] + "」" if act.kind == "screen_tap" else "点了右上角空白处"
             self.r.log.say(f"      认不出的画面，连着 {waited:.0f} 秒没变（读到的字：{'、'.join(texts[:8]) or '一个字都没有'}）：照通用办法{what}。"
                            f"截图存了（{shot}），这是这次运行里的第 {self.screen_acts} 下。")
+        if self.recovering and act.kind in ("draw", "skip", "poke") and self.saved < SHOTS_MAX:      # 登录奖励这些演出：留几张原图，以后照着认
+            self.saved += 1
+            self.r.log.shot(seen.img, f"afk_{act.kind}", png=True)
         self.r.log.event("afk", what=act.kind, label=act.label, dialog=dialog, texts=texts, waited=round(waited, 1))
-        res = self.r.tap(seen, act.box, act.label)
+        if act.to is not None:
+            x, y, w, h = act.box
+            res = self.r.swipe(seen, (x + w / 2.0, y + h / 2.0), act.to, act.label, duration=act.seconds, hold_end=act.hold)
+        else:
+            res = self.r.tap(seen, act.box, act.label)
         self.last_act = time.time()
+        if act.kind == "draw" or act.label.startswith("▶▶") or (act.kind == "poke" and self.steps):
+            self.steps, self.steps_at = self.steps + 1, self.last_act
+            self.draws += act.kind == "draw"
         if act.kind in ("screen_tap", "screen_poke"):
             self.streak_t = self.last_act
         if res == "tapped":
@@ -491,8 +587,14 @@ class Recovery:
         if any(w in joined for w in BLOCK) or any(w in joined for w in PAY_WORDS):
             return False                             # 有登录、付费这类字：不碰，让外面照旧“点了几次没反应”停下
         b = _find(texts, ("关闭", "跳过"))
+        icon = skip_icon(seen.img) if b is None else None
+        if time.time() - self.steps_at > 20.0:       # 隔了一阵：是另一个盖着的画面了，重新数
+            self.steps = 0
         if b is not None:
             box, label = _pad(b), "关闭 / 跳过（盖在页面上的弹窗）"
+        elif icon is not None and self.steps < ICON_TRIES:
+            box, label = icon, "▶▶（右上角的跳过）"
+            self.steps, self.steps_at = self.steps + 1, time.time()
         elif self.pokes < MAX_POKES:
             box = poke_box(joined, getattr(seen, "page", ""))
             label = ("点一下左边的立绘" if box is QUIET_SPOT else "点一下画面中间") + "（页面上像是盖着东西）"
@@ -520,14 +622,14 @@ class Recovery:
         if not self.can_see():                       # 重新启动以后要从标题画面走回来，看不见字就走不了：不启动，让外面照旧停下
             return False
         if self.relaunches >= RELAUNCH_MAX:
-            raise Halt(f"{why}，这一次运行里已经替你重新启动过 {RELAUNCH_MAX} 次游戏了，不再试，停下")
+            raise Halt(f"{why}，这一次运行里已经替你重新启动过 {RELAUNCH_MAX} 次游戏了，不再试，停下", "relaunch_max")
         self.relaunches += 1
         if seen is not None:
             self.r.log.shot(seen.img, "afk_relaunch", png=True)
         self.r.log.say(f"      {why}：{'把游戏彻底关掉再' if restart else ''}重新启动游戏（第 {self.relaunches} 次，最多 {RELAUNCH_MAX} 次），然后走回迷宫。")
         self.r.log.event("relaunch", why=why, restart=restart, n=self.relaunches)
         if not dev.launch_game(restart=restart):
-            raise Halt(f"{why}，想重新启动游戏但命令没发出去，停下")
+            raise Halt(f"{why}，想重新启动游戏但命令没发出去，停下", "relaunch_failed")
         self.begin(why)
         self.last_act = time.time()
         return True

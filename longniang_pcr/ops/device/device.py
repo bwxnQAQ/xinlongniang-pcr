@@ -14,6 +14,7 @@ import numpy as np
 
 from longniang_pcr.ops.device import discover
 from longniang_pcr.ops.device.nemu_ipc import NemuError, call_with_timeout
+from longniang_pcr.reasons import Told
 
 
 UP_TRIES = 2                 # 抬手最多发几次（第一次没成功就补发）
@@ -23,8 +24,8 @@ FOLLOW_S = 120.0             # 重新启动游戏以后，这么久之内盯着�
 FOLLOW_EVERY = 1.0           # 隔这么久问一次
 
 
-class DeviceError(RuntimeError):
-    pass
+class DeviceError(Told, RuntimeError):
+    """模拟器那边出的错。DeviceError(出了什么事, 标签)：可能的原因和怎么办照标签去 reasons.py 里找。"""
 
 
 class GameUnclear(DeviceError):
@@ -87,7 +88,7 @@ class Device:
         try:
             t = discover.find_target(rep)
         except discover.DiscoverError as e:
-            raise DeviceError(str(e)) from e
+            raise DeviceError(str(e), why=e.why, fix=e.fix) from e
         nemu = discover.open_nemu(t, rep)
         if nemu is None:
             discover.choose_game(t, None)
@@ -99,7 +100,7 @@ class Device:
             raise GameUnclear(t.unclear)
         grab = discover.Grabber(t, nemu)
         if not grab.pick(rep):
-            raise DeviceError("截不到模拟器的画面（MuMu 接口和 ADB 都试过了）。先跑一次“连接测试”看看哪里不对。")
+            raise DeviceError("截不到模拟器的画面（MuMu 接口和 ADB 都试过了）", "no_picture")
         dev = cls(t, nemu, grab)
         dev.nemu_log = list(rep.data.get("nemu_attempts") or []) if nemu is None else []
         img = dev.screenshot()
@@ -175,7 +176,7 @@ class Device:
             if img is not None:
                 return img
             last = again or last
-        raise DeviceError(f"截图失败：{type(last).__name__}: {last}")
+        raise DeviceError(f"截图失败（{type(last).__name__}: {last}）", "picture_lost")
 
     def drain_notes(self) -> list[str]:
         out, self.notes = self.notes, []
@@ -258,7 +259,7 @@ class Device:
 
     def down(self, x: float, y: float) -> None:
         if self.nemu is None:
-            raise DeviceError("MuMu 触摸接口没连上，不发触摸。")
+            raise DeviceError("MuMu 触摸接口没连上，不发触摸", "no_touch")
         xi, yi = self._clamp(x, y)
         self.last_down = self.nemu.touch_down(xi, yi)
         self._pressed = True
@@ -308,7 +309,7 @@ class Device:
         返回实际按住的毫秒数；这台电脑用不了这种办法（触摸接口没绑上 PyDLL、计时器用不了）返回 None，由调用方照原来的办法点。
         调用方负责：进来之前把线程切换间隔调大、先 flush（见 human.Human.tap）。"""
         if self.nemu is None:
-            raise DeviceError("MuMu 触摸接口没连上，不发触摸。")
+            raise DeviceError("MuMu 触摸接口没连上，不发触摸", "no_touch")
         if not getattr(self.nemu, "pinned", False) or waiter is None or not getattr(waiter, "ok", False):
             return None
         xi, yi = self._clamp(x, y)

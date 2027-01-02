@@ -179,7 +179,8 @@ def run(args: list[str], root: Path = ROOT, rt: Path | None = None, ask: Callabl
         try:
             f.write_text(default_settings(root) or "", encoding="utf-8", newline="\n")
         except OSError as e:
-            say(f"  ! 设置没改回去（{e}）。")
+            say(f"  ! 设置没改回去。可能的原因：config\\settings.json 正被别的程序开着，或者杀毒软件不让改。"
+                f"怎么办：关掉开着它的程序，再点一次「恢复初始状态」。（原文：{e}）")
     if left:
         say(f"  有 {len(left)} 个文件正被开着、删不掉，已经把里面清空了（比如这一次自己的记录）。")
     say("")

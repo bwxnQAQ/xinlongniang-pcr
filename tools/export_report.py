@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from longniang_pcr import config, paths  # noqa: E402
+from longniang_pcr import config, paths, reasons  # noqa: E402
 from longniang_pcr.ui import console, runlog
 from longniang_pcr import sizes as SZ  # noqa: E402
 
@@ -90,6 +90,7 @@ def ordered_shots(laps_newest_first: list[Path]) -> list[tuple[Path, Path]]:
 
 def env_info(root: Path) -> dict[str, Any]:
     info: dict[str, Any] = {"when": time.strftime("%Y-%m-%d %H:%M:%S"), "system": platform.platform(), "python": sys.version.split()[0],
+                            "python_exe": sys.executable,         # 用的是不是工具自己装的那个 Python（双击 exe 打开的话在 longniang-pcr\\venv 里面）
                             "project": str(root), "path_has_non_ascii": not paths.is_ascii(root)}
     try:
         import longniang_pcr
@@ -225,7 +226,7 @@ def main() -> int:
     try:
         target = build()
     except Exception as e:  # noqa: BLE001
-        print(f"  × 没打成：{type(e).__name__}: {e}")
+        print("  × " + reasons.of_error("没打成", e))
         return 1
     print(f"  ✓ 打好了：{target}（{SZ.mb(target.stat().st_size, 1)} MB）")
     print("  提醒：里面有游戏截图（看得到角色和玩家名字）和项目文件夹的路径，发给别人之前知道一下。")

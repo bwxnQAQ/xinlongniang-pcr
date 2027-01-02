@@ -197,7 +197,7 @@ def refuse(root: Path) -> str:
     """不能卸的原因；能卸返回空。"""
     root = Path(root)
     if not (root / "tools" / "gui.py").is_file() or not (root / "longniang_pcr" / "__init__.py").is_file():
-        return f"{root} 看着不像新龙娘pcr 的文件夹（里面没有 tools/gui.py）。"
+        return f"{root} 看着不像新龙娘pcr 的文件夹（里面没有 tools/gui.py）。可能的原因：文件被挪走了、没解压全。怎么办：打开这个文件夹看一眼，确定里面都是新龙娘pcr 的东西，再手动删掉。"
     if is_dev_copy(root):
         return "这一份是开发用的（里面有自测、开发记录和训练的代码），删了找不回来，不能卸载。"
     return ""
@@ -441,7 +441,8 @@ def start(root: Path, python: str = sys.executable, popen: Any = subprocess.Pope
         popen([str(exe), "-I", "-B", str(Path(root) / "tools" / "uninstall.py"), "--go", json.dumps(job, ensure_ascii=True)],
               cwd=tempfile.gettempdir(), env=env, **_hidden())      # noqa: S603
     except OSError as e:
-        return False, f"没能开始卸载：{e}"
+        return False, (f"没能开始卸载。可能的原因：运行环境里的 Python 被杀毒软件删了、拦了。怎么办：关掉新龙娘pcr，手动删掉程序文件夹和 "
+                       f"%LOCALAPPDATA%\\xinlongniang-pcr、%LOCALAPPDATA%\\longniang-pcr 这两个文件夹。（原文：{e}）")
     return True, ""
 
 
@@ -455,8 +456,9 @@ def main(argv: list[str]) -> int:
         try:
             return go(json.loads(argv[1]))
         except Exception as e:  # noqa: BLE001 —— 没有窗口，出错要说出来
-            tell(f"卸载到一半出错了：{type(e).__name__}: {e}\n\n可以再打开一次新龙娘pcr 点「卸载」；打不开的话手动删掉程序文件夹和\n"
-                 "%LOCALAPPDATA%\\xinlongniang-pcr、%LOCALAPPDATA%\\longniang-pcr 这两个文件夹。")
+            tell("卸载到一半出错了。\n\n可能的原因：有程序正占着里面的文件，或者杀毒软件拦了。\n"
+                 "怎么办：再打开一次新龙娘pcr 点「卸载」；打不开的话手动删掉程序文件夹和\n"
+                 f"%LOCALAPPDATA%\\xinlongniang-pcr、%LOCALAPPDATA%\\longniang-pcr 这两个文件夹。\n\n（排查用：{type(e).__name__}: {e}）")
             return 1
     r = report(ROOT)
     if not r["ok"]:

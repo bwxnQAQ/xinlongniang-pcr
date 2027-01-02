@@ -45,6 +45,7 @@ class Visit:
     swipes: int = 0
     misses: int = 0
     closing: bool = False
+    hands: int = -1                                      # 看这家店的时候你动过模拟器几次：又动过，货单就不一定还对（见 _recheck）
     coins: int | None = None
     spent: int = 0
     said: bool = False
@@ -67,6 +68,21 @@ def _visit(ctx: Ctx) -> Visit:
     if v is None:
         v = ctx.services["shop"] = Visit()
     return v
+
+
+def _recheck(ctx: Ctx, v: Visit) -> None:
+    """逛到一半你动过模拟器：可能是你买走了几件、更新过，也可能已经换了一家店。记着的货单不要了，从最上面重新看；
+    打算买到一半的那一件也不算了（2026-12-31 以前只在工具自己点「更新」「退出商店」时才换货单，见 map._drop_leftovers）。"""
+    n = ctx.hands()
+    was, v.hands = v.hands, n
+    if was < 0 or was == n:
+        return
+    v.said, v.refresh_wait, v.pending, v.settle, v.closing = False, False, None, 0, False
+    v.need_top, v.top_tries, v.bottom, v.drag_from, v.blur, v.misses = True, 0, False, None, 0, 0
+    v.catalog, v.complete, v.batch_bought, v.missing, v.hunt, v.plan_said = None, False, [], set(), 0, False
+    v.swipes = 0
+    ctx.log.say("      逛店逛到一半你动过模拟器：货可能变了，从最上面重新看一遍再算。")
+    ctx.log.event("shop_recheck", area=ctx.state.area, bought=len(v.bought), refreshes=v.refreshes)
 
 
 def _note(v: Visit) -> str:
@@ -165,6 +181,7 @@ def on_shop(ctx: Ctx, seen: Seen) -> None:
         tap_key(ctx, seen, "shop.close", "关闭（设置里关了商店购买，不买东西）")
         return
     v = _visit(ctx)
+    _recheck(ctx, v)
     if v.closing:
         tap_key(ctx, seen, "shop.close", "关闭（商店逛完了）")
         return

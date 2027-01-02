@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from longniang_pcr.ops import imgio
-from longniang_pcr import paths
+from longniang_pcr import paths, reasons
 
 LAP_DIR = re.compile(r"^\d{8}-\d{6}_")
 
@@ -119,8 +119,11 @@ class RunLog:
         """
         import traceback
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        self.say(f"\n  × 工具自己出错了：{type(exc).__name__}: {exc}")
-        self.say("  这是程序的毛病，不是你操作的问题。游戏停在当前画面，没有继续点。")
+        why, fix = reasons.of_exception(exc)
+        self.say("\n  × 工具自己出错了。游戏停在当前画面，没有继续点。")
+        self.say(f"    可能的原因：{why}。")
+        self.say(f"    怎么办：{fix}。")
+        self.say(f"    （下面是排查用的：{type(exc).__name__}: {exc}）")
         for line in tb.rstrip().splitlines():
             self.say("    " + line)
         try:

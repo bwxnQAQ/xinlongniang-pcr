@@ -32,13 +32,14 @@ import features as FT  # noqa: E402
 from gui_sim import SimKeeper  # noqa: E402
 from longniang_pcr.sim.server import open_local  # noqa: E402
 from longniang_pcr.sim.simulator import OFF  # noqa: E402
-from longniang_pcr import __version__, paths  # noqa: E402
+from longniang_pcr import __version__, paths, reasons  # noqa: E402
 from longniang_pcr.maze import guilds
 from longniang_pcr.ui import runlog
 from longniang_pcr.ui.console import PROGRESS_MARK  # noqa: E402
 from longniang_pcr.maze.options import RunOptions  # noqa: E402
 from longniang_pcr.account import profiles  # noqa: E402
 from longniang_pcr.account import progress as scan_progress  # noqa: E402
+from longniang_pcr.sim.gamedata import is_new_update  # noqa: E402
 
 APP_ID = "xinlongniang-pcr"
 # 界面那一页的路径。Edge / Chrome 按「主机 + 路径」记应用窗口上次关掉时的大小（端口、参数不算）：龙娘pcr V1.14 用的是「/」，
@@ -60,6 +61,7 @@ WINDOW_SIZE = (340, 450)      # 界面窗口的大小，一直是这么大，页
 WINDOW_TITLE = "新龙娘pcr"
 WHY_MARKS = ("停下了", "已停止", "× ", "×", "！", "! ")
 RECORDED = ("maze",)          # 「统计 → 运行记录」记哪几项：每跑一次记一条（照 V1.14；2026-12-04 16:14 用户定）；「扫描角色和练度」那一栏的也都记
+ONE_KEYS = ("scan_one", "scan_one_all")      # 「单个角色练度」：只更新这一个 / 品级和装备用于所有角色
 RECORD_TAIL = 8               # 不是黎明界迷宫的那几项：记它最后说的几行
 OUTPUT_DIR = "logs/输出"       # 每一项功能在界面上打印的字，同样存一份文件（排查、对结果时看）
 OUTPUT_KEEP = 30
@@ -87,6 +89,7 @@ class Job:
         self.out = out                      # 这一项的输出另存的文件（打不开就是 None）
         self.first = 0                      # 这一项的输出从第几行开始（记运行记录时取它的最后几行）
         self.profile = ""                   # 用的是哪个练度（有好几个练度时才记名字，运行记录里写上）
+        self.file = ""                      # 那个练度的文件名
 
 
 def first_needed(root: Path) -> bool:
@@ -247,6 +250,11 @@ class Launcher:
         except OSError:
             pass
         mins = (time.time() - job.started) / 60
+        if code != 0 and job.stop_asked is None:     # 没留下自己的话就没了（整个崩掉、一启动就缺组件）：照代码、照英文报错说可能的原因
+            with self.lock:
+                said, why = self.lines[max(0, job.first - self.base):], self.why
+            for line in reasons.of_code(code, said) or ([] if why else reasons.of_traceback(said)):
+                self.note(line)
         self.last = f"「{job.feature.title}」结束了（{'正常' if code == 0 else '代码 ' + str(code)}，用时 {mins:.1f} 分钟）"
         self.note(f"—— {self.last} ——")
         if job.feature.key in RECORDED or job.feature.group == "scan":
@@ -263,6 +271,8 @@ class Launcher:
                 out.close()
             except OSError:
                 pass
+        if job.feature.key in ONE_KEYS and code == 0:
+            self.one_done(job.file)
         if job.feature.group == "scan" and code == 0:   # 账号数据刚写好：模拟程序照新的练度热身
             self.sim.warm_async()
 
@@ -340,10 +350,11 @@ class Launcher:
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:
-            return False, f"没能启动：{e}"
+            return False, reasons.of_error("没能启动", e)
         self.doing, self.why, self.facts = "正在启动……", "", {}
         self.job = Job(feature, proc, stop_file, output_file(self.root, feature.key))
         self.job.profile = prof.name if len(book.items) > 1 else ""
+        self.job.file = prof.file
         self.note(f"\n==================== {feature.title} ====================")
         with self.lock:
             self.job.first = self.base + len(self.lines)
@@ -376,7 +387,7 @@ class Launcher:
             self.job.proc.stdin.flush()
         except OSError as e:
             self.note(f"  ! 上面的回答没送进去：{e}")
-            return False, f"没送进去：{e}"
+            return False, f"没送进去。可能的原因：这一项已经结束了。怎么办：看一眼窗口里最后写的是什么，要的话再开始一次。（原文：{e}）"
         return True, ""
 
     def stop(self, force: bool = False) -> tuple[bool, str]:
@@ -390,7 +401,7 @@ class Launcher:
         try:
             job.stop_file.write_text("stop", encoding="utf-8")
         except OSError as e:
-            return False, f"停止信号没发出去：{e}"
+            return False, reasons.of_error("停止信号没发出去，可以按 F12 停", e)
         job.stop_asked = time.time()
         self.note("—— 已经让它停下（会在下一个动作之前停）。几秒钟还没停的话，可以点「强制结束」 ——")
         return True, ""
@@ -408,7 +419,7 @@ class Launcher:
             self.prefs_path.parent.mkdir(parents=True, exist_ok=True)
             self.prefs_path.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         except OSError as e:
-            self.note(f"  ! 上次的选择没存上：{e}")
+            self.note("  ! " + reasons.of_error("这次的选择没存上（不影响这一次，下次打开要重新选）", e))
 
     def save_prefs(self, opts: RunOptions) -> None:
         self._write_prefs(dict(self.load_prefs(), maze=opts.to_dict(remembered_only=True)))
@@ -421,7 +432,7 @@ class Launcher:
             f.write_text(json.dumps({"done": True, "when": time.strftime("%Y-%m-%d %H:%M:%S"), "how": "skipped"}, ensure_ascii=False),
                          encoding="utf-8")
         except OSError as e:
-            return False, f"没记上：{e}"
+            return False, reasons.of_error("没记上", e)
         self.first = False
         return True, ""
 
@@ -429,6 +440,23 @@ class Launcher:
         """记一个记号：「已经提醒过」（首次开局前的提醒），或者测试那一栏里的开关（认不出的画面问 Claude）。"""
         d = self.load_prefs()
         d.setdefault("flags", {})[name] = bool(value)
+        self._write_prefs(d)
+
+    # ---- 单个角色练度：每次国服更新以后第一次点才弹窗问（2027-01-02 用户定）----
+    def one_ask(self, file: str) -> bool:
+        """这个练度在这次国服更新以后还没用「单个角色练度」扫成过：页面要先弹窗（停在哪、品级和装备要不要用于所有角色）。
+        一个练度一份：好几个账号的，每个账号更新以后都要各升各的品级。"""
+        asked = self.load_prefs().get("one_asked")
+        return is_new_update(asked.get(file) if isinstance(asked, dict) else None, self.sim.cn_mark())
+
+    def one_done(self, file: str) -> None:
+        """扫成了才算问过：第一次选了「用于所有角色」、游戏却没停对地方的，下一次点还要问，不然他的选择就丢了。"""
+        mark = self.sim.cn_mark()
+        if mark is None or not self.one_ask(file):
+            return
+        d = self.load_prefs()
+        asked = d.get("one_asked")
+        d["one_asked"] = dict(asked if isinstance(asked, dict) else {}, **{file: mark})
         self._write_prefs(d)
 
     def devmode(self) -> bool:
@@ -454,7 +482,7 @@ class Launcher:
             self.key_path().parent.mkdir(parents=True, exist_ok=True)
             self.key_path().write_text(key, encoding="utf-8")
         except OSError as e:
-            return False, f"没存上：{e}"
+            return False, reasons.of_error("没存上", e)
         return True, ""
 
     def claude_on(self) -> bool:
@@ -482,7 +510,7 @@ class Launcher:
         book = profiles.load(self.root)
         cur = book.find(book.current) or book.items[0]
         return {"list": book.rows(), "current": cur.file, "suggest": book.suggest(), "name_max": profiles.NAME_MAX,
-                "progress": scan_progress.info(book.progress_path(cur))}
+                "progress": scan_progress.info(book.progress_path(cur)), "one_ask": self.one_ask(cur.file)}
 
     def account_op(self, body: dict[str, Any]) -> tuple[bool, str]:
         """选 / 新建 / 改名 / 删除练度。有功能在跑的时候不让改（它正用着某一份）。删除在页面上已经确认过。"""
@@ -499,13 +527,16 @@ class Launcher:
                 book.rename(file, name)
             elif op == "delete":
                 book.remove(file)
+                d = self.load_prefs()
+                if isinstance(d.get("one_asked"), dict) and d["one_asked"].pop(file, None) is not None:
+                    self._write_prefs(d)         # 以后新建的练度会再用这个文件名：不带着删掉的那个的记号
             else:
                 return False, "不认识的操作"
             book.save()
         except ValueError as e:
             return False, str(e)
         except OSError as e:
-            return False, f"没存上：{e}"
+            return False, reasons.of_error("没存上", e)
         return True, ""
 
     def state(self, since: int = 0) -> dict[str, Any]:

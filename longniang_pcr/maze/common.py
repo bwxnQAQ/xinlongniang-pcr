@@ -9,6 +9,7 @@ from longniang_pcr.maze.loop import Ctx
 
 BEAT = 0.35                 # 点完一下以后歇这么一小下（等动画）
 RELEASE_WAIT = 4.0          # 补发抬手以后再等页面走这么久
+GUESS_REST = 8.0            # 像是有人在动、可这台电脑看不了鼠标（不是 Windows、设置里关了让手）：歇这么久再接着来
 
 
 def tap_wait(ctx: Ctx, seen: Seen, box: NBox, label: str, think: bool = False, timeout: float = 6.0, release: bool = True) -> str:
@@ -40,11 +41,22 @@ def tap_key(ctx: Ctx, seen: Seen, key: str, label: str, **kw: Any) -> str:
     return tap_wait(ctx, seen, BOX[key], label, **kw)
 
 
-def halt(ctx: Ctx, seen: Seen, tag: str, why: str) -> None:
-    """拿不准：存下这一帧，停下交给人。"""
+def someone_moving(ctx: Ctx, why: str) -> None:
+    """画面不是照工具那一下变的（列表拖了没动、往反方向走了、窗口自己关了）：当成有人在动模拟器，先让一让再接着来。"""
+    ctx.log.event("hands_guess", why=why)
+    h = getattr(ctx.r, "hands", None)
+    if h is not None and hasattr(h, "suspect"):
+        h.suspect(why)                           # 下一次看画面、点之前就会停手等（和看到你按鼠标一样）
+        return
+    ctx.log.say(f"      {why}：像是有人在动模拟器，歇 {GUESS_REST:.0f} 秒再重新看画面。")
+    ctx.r.pause(GUESS_REST)
+
+
+def halt(ctx: Ctx, seen: Seen, tag: str, what: str) -> None:
+    """拿不准：存下这一帧，停下交给人。what 出了什么事；可能的原因和怎么办照 tag 去 reasons.py 里找（新加的标签那里也要写一条）。"""
     ctx.log.shot(seen.img, tag, png=True)
     ctx.log.event("halt", why=tag, page=seen.page)
-    raise Halt(why)
+    raise Halt(what, tag)
 
 
 def names(ctx: Ctx, units: list[int | None]) -> str:

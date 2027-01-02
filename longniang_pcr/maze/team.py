@@ -18,7 +18,7 @@ from longniang_pcr.ui import console
 from longniang_pcr.maze.state import INSIDE
 from longniang_pcr.maze.common import BEAT, halt, names, tap_key, tap_wait, took
 from longniang_pcr.maze.eyes import ListCard, TeamScreen
-from longniang_pcr.maze.loop import Ctx, Page
+from longniang_pcr.maze.loop import Ctx, Page, moved_ahead
 from longniang_pcr.maze import exset as EXS
 from longniang_pcr.ops import ocr
 from longniang_pcr.ops.vision.pages import to_norm
@@ -37,6 +37,7 @@ SORT_TAPS = 3
 IME_TAPS = 2
 EMPTY_WAITS = 3
 WIPE_WAITS = 6              # 翻队伍页签：点了以后最多等这么多眼
+UNKNOWN_BACKS = 5           # 不知道这是哪一场、先点「取消」退回「战斗准备」：最多点这么多下（首领战的队伍 3 要点三下），还退不回去就停
 START_FAILS = 3             # 点了「战斗开始」还停在编队上（没开打）：最多这么多次，再多就停（2026-12-14 排查包 112058：转了 50 分钟）
 BACK_TAPS = 6               # 首领战翻回队伍 1：最多点这么多下
 BACK_SETTLE = 1.5           # 点了「回上一队」以后这么久之内画面上还是原来那一队：当成还没翻过去，等一等，不再点
@@ -107,19 +108,21 @@ def reset(ctx: Ctx) -> None:
     ctx.services.pop("boss_pool", None)
     ctx.services.pop("boss_from1", None)
     ctx.services.pop("boss_back", None)
+    ctx.services.pop("auto_equipped", None)
+    ctx.services.pop("auto_dead", None)
 
 
 # ---------------------------------------------------------------- 队伍编组
 def on_team(ctx: Ctx, seen: Seen) -> None:
     s = ctx.state
     if s.stage < INSIDE:                         # 一开始游戏就停在一局的「队伍编组」上：点「取消」回战斗准备，再从地图接手
-        if not ctx.opts.resume:
+        if not (ctx.opts.resume or moved_ahead(ctx)):
             halt(ctx, seen, "running_lap", "游戏停在一局进行中的「队伍编组」上，这一次没点「接着打」，不动它，停下")
         tap_key(ctx, seen, "team.cancel", "取消（接着打进行中的一局：先退出编队，回地图接手）")
         return None
-    if s.fight is None:
-        halt(ctx, seen, "team_without_battle", "到了「队伍编组」，但不知道这是哪一场战斗（前面的步骤没看到），停下")
     ctx.services.pop("ready_tap", None)          # 编队窗口出来了：「挑战」点成了（见 battle.on_ready）
+    if _back_to_ready(ctx, seen):
+        return None
     ts: TeamScreen = ctx.eyes.team(seen.img)
     ctx.keep_going()                             # 在这一页上要点很多下，原地不动由下面各自的上限管
     if ts.ime:
@@ -152,6 +155,29 @@ def on_team(ctx: Ctx, seen: Seen) -> None:
         return None
     _finish(ctx, seen, ts, ed, fill)
     return None
+
+
+def _back_to_ready(ctx: Ctx, seen: Seen) -> bool:
+    """不知道眼前编的是哪一场：点「取消」退回「战斗准备」，认清楚了再从头编队。返回 True = 这一步点了「取消」。
+    - 你自己点「挑战」进来的、接手时就在打、输了点「重新挑战」进来的：没看到是哪一场（以前停下）；
+    - 认过这一场以后你动过模拟器：可能已经是另一场了；编到一半的话，记着的「名单翻到哪、谁上了场、哪几队编好了」也不一定还对
+      （以前这些只在工具自己离开这一页时才清）。
+    首领战停在队伍 2、3 上时，同一个位置是「回上一队」，多点一两下退回队伍 1 再取消。"""
+    f = ctx.state.fight
+    moved = f is not None and 0 <= f.hands != ctx.hands()
+    if f is not None and f.result is not True and f.kind and not moved:
+        ctx.services.pop("team_unknown", None)
+        return False
+    n = ctx.services["team_unknown"] = int(ctx.services.get("team_unknown", 0)) + 1
+    if n > UNKNOWN_BACKS:
+        halt(ctx, seen, "team_without_battle", "到了「队伍编组」，但说不准这是哪一场战斗；点「取消」想退回「战斗准备」认一下，也退不回去，停下")
+    if n == 1:
+        ctx.log.say("      " + ("认过这一场以后你动过模拟器" if moved else "没看到这是哪一场战斗") + "：先退回「战斗准备」认一下，再从头编队。")
+    ctx.log.event("team_back_to_ready", n=n, moved=moved, known=f is not None)
+    reset(ctx)
+    ctx.keep_going()
+    tap_key(ctx, seen, "team.cancel", "取消（先退回「战斗准备」，认清楚是哪一场再编队）", timeout=3.0, release=False)
+    return True
 
 
 def _check_start(ctx: Ctx, seen: Seen, ts: TeamScreen) -> None:
@@ -216,7 +242,7 @@ def _close_ime(ctx: Ctx, seen: Seen) -> None:
     n = ctx.services["ime"] = ctx.services.get("ime", 0) + 1
     ctx.log.shot(seen.img, "team_ime_open", png=True)
     if n > IME_TAPS:
-        raise Halt("队伍编组里弹出了输入法，点「确定」也收不起来，停下")
+        raise Halt("队伍编组里弹出了输入法，点「确定」也收不起来，停下", "team_ime")
     ctx.log.say("      名单顶上的搜索框被按到了、弹出了输入法。什么都没输入，点「确定」把它收起来。")
     ctx.r.tap(seen, IME_OK, "确定（收起输入法，搜索框是空的）")
     ctx.r.pause(BEAT + 0.5)
@@ -229,7 +255,7 @@ def on_sort(ctx: Ctx, seen: Seen) -> None:
     st["closes"] = st.get("closes", 0) + 1
     if st["closes"] > SORT_TAPS:
         ctx.log.shot(seen.img, "sort_stuck", png=True)
-        raise Halt("「分类」对话框点了几次「取消」都关不掉，停下")
+        raise Halt("「分类」对话框点了几次「取消」都关不掉，停下", "sort_stuck")
     ctx.keep_going()
     tap_key(ctx, seen, "sort.cancel", "取消（「分类」对话框不是工具要开的：什么都不改，关掉）")
 
@@ -794,9 +820,8 @@ def decide(ctx: Ctx, full_tabs: set[str] | None = None) -> bool:
 
 # ---------------------------------------------------------------- 普通战斗不换队（2026-12-06 16:06 用户要的）
 def _hands(ctx: Ctx) -> int:
-    """你手动操作过模拟器几次（工具停手让你的、请你手动点过去的都算）：和记队伍那时候不一样了，就说明画面被你动过。"""
-    h = getattr(ctx.r, "hands", None)
-    return len(getattr(h, "waits", None) or []) + len(getattr(ctx.r, "hand_asks", None) or [])
+    """你手动操作过模拟器几次：和记队伍那时候不一样了，就说明画面被你动过（见 Ctx.hands）。"""
+    return ctx.hands()
 
 
 def _team_now(ctx: Ctx) -> list[int] | None:
@@ -1256,7 +1281,7 @@ def on_unit_info(ctx: Ctx, seen: Seen) -> None:
     ctx.services["unit_info"] = n
     ctx.log.event("unit_info_closed", n=n)
     if n > UNIT_INFO_MAX:
-        raise Halt(f"编这一次队，「角色详情」已经关了 {UNIT_INFO_MAX} 次还在弹，停下（点名单里的人老被当成长按）")
+        raise Halt(f"编这一次队，「角色详情」已经关了 {UNIT_INFO_MAX} 次还在弹，停下（点名单里的人老被当成长按）", "unit_info")
     tap_key(ctx, seen, "unit_info.ok", "确认（关掉「角色详情」：刚才点人被当成了长按）")
 
 

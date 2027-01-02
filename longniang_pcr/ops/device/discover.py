@@ -13,6 +13,7 @@ import numpy as np
 from longniang_pcr.ops.device import mumu, win32
 from longniang_pcr.ops.device.adb import Adb
 from longniang_pcr.ops.device.nemu_ipc import NemuIpc, call_with_timeout
+from longniang_pcr.reasons import Told, find
 
 GAME_HINT = re.compile(r"priconne|princessconnect", re.I)
 DEFAULT_GAME = "com.bilibili.priconne"  # 公主连结国服（B 服）
@@ -64,8 +65,8 @@ class Target:
         return win32.parse_hwnd(self.info.get("render_wnd"))
 
 
-class DiscoverError(RuntimeError):
-    pass
+class DiscoverError(Told, RuntimeError):
+    """找不到、连不上模拟器。"""
 
 
 def _env_root() -> list[str]:
@@ -110,10 +111,10 @@ def find_target(rep: Any, extra_roots: list[str] | None = None) -> Target:
     rep.put("mumu_installs", [i.to_dict() for i in installs])
     if not installs:
         names = ", ".join(sorted({p["name"] for p in clues.get("processes", []) if p.get("name")})) or "无"
-        raise DiscoverError(f"没找到 MuMu 的安装目录（正在运行的相关进程：{names}）")
+        raise DiscoverError(f"没找到 MuMu 的安装目录（正在运行的相关进程：{names}）", "no_mumu")
     usable = [i for i in installs if i.adb]
     if not usable:
-        raise DiscoverError(f"在 {installs[0].root} 里没找到 adb.exe")
+        raise DiscoverError(f"在 {installs[0].root} 里没找到 adb.exe", "no_adb_exe")
     if len(installs) > 1:
         rep.warn("找到不止一个 MuMu 安装：" + "；".join(str(i.root) for i in installs) + "。挨个问一遍，用正在运行的那个")
     probes: list[dict[str, Any]] = []
@@ -127,7 +128,7 @@ def find_target(rep: Any, extra_roots: list[str] | None = None) -> Target:
         for p in probes:
             for i, v in sorted(p["infos"].items()):
                 rep.info(f"实例 {i}：{v.get('name', '')}　未启动　ADB {v.get('adb_host_ip', '-')}:{v.get('adb_port', '-')}")
-        raise DiscoverError("模拟器没有在运行。请先打开 MuMu、启动公主连结，再来跑一次")
+        raise DiscoverError("模拟器没有在运行", "not_running")
     if pick is None:                                          # 没有哪个说得出“在运行”：用问不出东西的那个，按端口去试
         pick = next((p for p in probes if not p["infos"]), probes[0])
     ins, cli, infos, running = pick["ins"], pick["cli"], pick["infos"], pick["running"]
@@ -203,12 +204,9 @@ def find_target(rep: Any, extra_roots: list[str] | None = None) -> Target:
         odd = [f"{x['serial'].rsplit(':', 1)[-1]}（{(x['state'] or x['connect'] or '没有回应').strip().splitlines()[0][:40]}）" for x in tried if not x["refused"]]
         what = "；".join(x for x in (("端口 " + "、".join(dead) + " 没有东西在听" if dead else ""), ("、".join(odd) if odd else "")) if x)
         no_proc = not clues.get("processes")
-        raise DiscoverError(
-            f"ADB 连不上模拟器（{what}）。"
-            + ("没看到 MuMu 的进程——模拟器是不是没开？" if no_proc else "")
-            + "常见原因：① MuMu 没开着，或者刚打开、安卓还没启动完；② 在 MuMu 设置里改了“ADB 调试”以后没有重启模拟器；"
-              "③ 别的模拟器、手机助手自带的 adb 在抢，把它们关掉再试"
-            + ("；④ 电脑上有不止一个 MuMu（" + "；".join(str(i.root) for i in installs) + "），这次用的是 " + str(ins.root) if len(installs) > 1 else ""))
+        more = f"；电脑上有不止一个 MuMu（{'；'.join(str(i.root) for i in installs)}），这次用的是 {ins.root}，不是你开着的那个" if len(installs) > 1 else ""
+        raise DiscoverError(f"ADB 连不上模拟器（{what}）" + ("，也没看到 MuMu 的进程" if no_proc else ""), "adb_refused",
+                            why=find("adb_refused")[0] + more)
     return chosen
 
 

@@ -40,6 +40,7 @@ from longniang_pcr.judge.prior import CHOICE_BASE_W, UNIT_ORDER_W, Priors
 from longniang_pcr.judge.search import SEEDS, Evaluator, QuestInfo, Situation, Team, norm
 from longniang_pcr.sim import skip as SK
 from longniang_pcr.sim.simulator import SimDown, SimNet
+from longniang_pcr.reasons import Told, gist
 
 # 画面上的敌人名 → 数据库里的名字（黎明界的「装置」在数据库里叫「·遗物」）。都是游戏里的名字对照，实机核对时再看。
 ENEMY_ALIASES = {"炸弹装置": "爆炸·遗物", "破防装置": "破坏·遗物", "护盾装置": "护盾·遗物", "回复装置": "治愈·遗物",
@@ -70,7 +71,7 @@ def relic_star(r: Any) -> int:
     return 4 if int(getattr(r, "price", 0) or 0) >= 9999 else int(getattr(r, "rarity", 0) or 0)
 
 
-class JudgeDown(Exception):
+class JudgeDown(Told):
     """判断模块答不了（没接模拟、又没有训练数据）。迷宫流程见到它就停下。"""
 
 
@@ -108,7 +109,7 @@ class Judge:
     # ---------------------------------------------------------------- 开始和结束
     def start(self) -> None:
         if not self.sim.ready:
-            raise JudgeDown(f"没接模拟（{self.sim.status.reason}），也还没有训练数据：编队只问判断模块，这一项做不了")
+            raise JudgeDown(f"没接模拟：{gist(self.sim.status.reason)}", "no_sim")
         self.gd = self.sim.gamedata
         self.skip = frozenset(SK.load(self.root))
         # 2026-12-27：招募三选一里来了美空（圣诞节）（136301），账号里没有，工具用的游戏资料里黎明界 NPC 表也没有她（资料比游戏旧），
@@ -219,9 +220,9 @@ class Judge:
 
     def _ready(self) -> None:
         if self.gd is None:
-            raise JudgeDown("判断模块还没启动")
+            raise JudgeDown("判断模块还没启动", "bug")
         if not self.sim.ready:
-            raise JudgeDown(f"模拟程序不能用了（{self.sim.status.reason}），也还没有训练数据")
+            raise JudgeDown(f"模拟程序不能用了（{gist(self.sim.status.reason)}）", "sim_gone")
 
     def _limit(self, what: str) -> float:
         return float(self.limits.get(what, 5))
@@ -1138,6 +1139,6 @@ class _Live:
         self.judge._work.release()
         self.judge._urgent.clear()
         if kind is not None and issubclass(kind, SimNet):
-            raise JudgeDown(str(exc)) from exc
+            raise JudgeDown(str(exc), getattr(exc, "tag", "")) from exc
         if kind is not None and issubclass(kind, SimDown):
-            raise JudgeDown(f"模拟程序不能用了（{exc}），也还没有训练数据") from exc
+            raise JudgeDown(f"模拟程序不能用了（{gist(exc)}）", getattr(exc, "tag", "") or "sim_gone") from exc

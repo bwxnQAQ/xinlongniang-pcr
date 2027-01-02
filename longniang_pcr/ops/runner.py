@@ -16,6 +16,7 @@ from typing import Any, Callable
 import numpy as np
 
 from longniang_pcr.ops.human import LATE_MS, Human
+from longniang_pcr.reasons import Told
 from longniang_pcr.ui.runlog import RunLog
 from longniang_pcr.ops.stop import StopFlag, Stopped
 from longniang_pcr.ops.vision.pages import NORM_H, NORM_W, PageBook, PageResult
@@ -26,8 +27,8 @@ SHOT_POLL_S = 10.0          # 其间每隔这么久再试一次
 NBox = tuple[float, float, float, float]         # 1280×720 坐标的 x, y, w, h
 
 
-class Halt(Exception):
-    """拿不准，停下来交给人。"""
+class Halt(Told):
+    """拿不准，停下来交给人。Halt(出了什么事, 标签)：可能的原因和怎么办照标签去 reasons.py 里找（每一处都要有）。"""
 
 
 @dataclass
@@ -90,9 +91,9 @@ class Runner:
     def _check_limits(self) -> None:
         self.stop.check()
         if time.time() - self.t0 > self.limits.max_seconds:
-            raise Halt(f"到时间上限了（{self.limits.max_seconds:.0f} 秒）")
+            raise Halt(f"到时间上限了（{self.limits.max_seconds:.0f} 秒）", "limit_time")
         if self.taps >= self.limits.max_taps:
-            raise Halt(f"到点击次数上限了（{self.limits.max_taps} 次）")
+            raise Halt(f"到点击次数上限了（{self.limits.max_taps} 次）", "limit_taps")
 
     def check(self) -> None:
         """流程里自己轮询画面时调用：检查停止键和上限。"""
@@ -105,8 +106,10 @@ class Runner:
         if h is None or self.step_mode or not h.busy():
             return False
         t = last = time.time()
-        self.log.say(f"      你在操作模拟器，我先不动；你停手 {h.quiet:.0f} 秒以后我重新看画面接着来。（停止键照常能用）")
-        self.log.event("hands", what="wait", page=page)
+        guess = str(getattr(h, "guess", "") or "")
+        self.log.say(f"      {guess}：像是有人在动模拟器，我先停手，{h.quiet:.0f} 秒没动静再重新看画面接着来。（停止键照常能用）" if guess else
+                     f"      你在操作模拟器，我先不动；你停手 {h.quiet:.0f} 秒以后我重新看画面接着来。（停止键照常能用）")
+        self.log.event("hands", what="wait", page=page, **({"guess": guess} if guess else {}))
         while h.busy():
             self.stop.check()
             self.stop.sleep(self.hands_poll)
@@ -116,8 +119,11 @@ class Runner:
         waited = time.time() - t
         self.t0 += waited                            # 让你的这段时间不算进时间上限
         h.waits.append(round(waited, 1))
+        if guess:
+            h.guess = ""
+            h.guessed = getattr(h, "guessed", 0) + 1
         self.log.event("hands", what="resume", page=page, waited=round(waited, 1))
-        self.log.say(f"      你停手了（让了 {waited:.0f} 秒），我重新看一下画面。")
+        self.log.say(f"      {'等了' if guess else '你停手了（让了'} {waited:.0f} 秒{'' if guess else '）'}，我重新看一下画面。")
         return True
 
     def _own_touch(self, on: bool) -> None:
@@ -214,7 +220,7 @@ class Runner:
                     if now - ask_since > self.limits.unknown_wait:
                         self.log.event("halt", why="unknown", note=s.res.note, asked=round(now - ask_since, 1))
                         raise Halt(f"这个画面我认不出来（{s.res.name}{'，' + s.res.note if s.res.note else ''}），"
-                                   f"请你手动点过去以后又等了 {self.limits.unknown_wait / 60:.0f} 分钟，还是没等到认识的画面")
+                                   f"请你手动点过去以后又等了 {self.limits.unknown_wait / 60:.0f} 分钟，还是没等到认识的画面", "unknown")
                     if now - ask_said >= 300.0:
                         ask_said = now
                         self.log.say(f"      …还在等你把这个画面点过去（已经等了 {(now - ask_since) / 60:.0f} 分钟）")
@@ -226,7 +232,7 @@ class Runner:
                     if self.limits.unknown_wait <= 0:
                         self.log.event("halt", why="unknown", note=s.res.note, shots=files)
                         raise Halt(f"这个画面我认不出来（{s.res.name}{'，' + s.res.note if s.res.note else ''}），"
-                                   f"等了 {self.limits.unknown_timeout:.0f} 秒还是不认识")
+                                   f"等了 {self.limits.unknown_timeout:.0f} 秒还是不认识", "unknown")
                     ask_since = ask_tick = ask_said = now
                     what = f"{s.res.name}{'，' + s.res.note if s.res.note else ''}"
                     self.log.say(f"  ※ 这个画面我认不出来（{what}），已经等了 {self.limits.unknown_timeout:.0f} 秒。")      # 不用“!”开头：界面把那种行当成“怎么结束的”
@@ -274,14 +280,14 @@ class Runner:
                     continue
                 files = self.log.dump_recent("stuck")
                 self.log.event("halt", why="stuck", shots=files)
-                raise Halt(f"等了 {now - start:.0f} 秒，画面一直没有停在能操作的页面上")
+                raise Halt(f"等了 {now - start:.0f} 秒，画面一直没有停在能操作的页面上", "stuck")
             self.stop.sleep(self.limits.poll)
 
     def hand_over(self, seen: Seen, what: str) -> None:
         """这一步工具拿不准：单步模式下请你来点，点完回车；自动模式下直接停。"""
         self.log.shot(seen.img, f"{seen.page}_handover", png=True)
         if not self.step_mode:
-            raise Halt(what)
+            raise Halt(what, "hand_over")
         self.step_no += 1
         self.log.say(f"[第 {self.step_no} 步] 现在是：{seen.res.name}")
         self.log.say(f"      {what}")

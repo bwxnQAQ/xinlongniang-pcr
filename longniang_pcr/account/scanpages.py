@@ -49,6 +49,7 @@ EX_FILTER_X = 200                                 # 那一行最左边的按钮�
 EX_SORT_WORDS = ("稀有度", "降序", "升序", "持有数")  # 同一行右边那几个排序的按钮，不是筛选
 EX_ROWS = 3                                       # 列表里完整看得见的行数
 EX_MAX = 600                                      # ★5 特别装备最多读这么多件（防止一直读下去）
+EX_BACK = 4                                       # 拖过头了最多往回拖这么多下
 EX_DRAG_MOVE = 272                                # 特别装备列表拖一下（按住再抬手）平常挪这么多像素（2026-12-04 真机量了三次都是 272～274）
 LOOKS = 5                                         # 点了以后最多看这么多次，等页面换过来
 TUTORIAL_WAIT = 300                               # 游戏在讲解（账号第一次碰到某个功能）：最多等玩家点完这么多秒
@@ -65,6 +66,17 @@ def blank_unused(norm: np.ndarray) -> np.ndarray:
     for x, y, w, h in UNIT_BLANK:
         out[y:y + h, x:x + w] = fill
     return out
+
+
+def nav_between(items: list[R.Item], left: str = "角色", right: str = "剧情") -> tuple[float, float, float, float] | None:
+    """最下面那排导航里，left 和 right 中间那一个按钮的位置（它自己的字没读出来时用）。两边的字都读到、隔得也对才给。"""
+    a, b = R.find_text(items, left, y0=660), R.find_text(items, right, y0=660)
+    if a is None or b is None:
+        return None
+    xa, xb = a[1][0] + a[1][2] / 2, b[1][0] + b[1][2] / 2
+    if not 240 <= xb - xa <= 380:                          # 1280×720 上相邻两个按钮隔 153 左右
+        return None
+    return ((xa + xb) / 2 - 24, (a[1][1] + b[1][1]) / 2 + 2, 48.0, 22.0)
 
 
 class Pages:
@@ -112,12 +124,12 @@ class Pages:
                 self.sleep(1.0)
                 return
         self.log.shot(img, "scan_stop", png=True)
-        raise Halt(f"游戏的讲解等了 {TUTORIAL_WAIT // 60} 分钟还在，停下。在游戏里把讲解点完，再点「扫描角色和练度」里的「继续扫描」——会从停下的地方接着扫")
+        raise Halt(f"游戏的讲解等了 {TUTORIAL_WAIT // 60} 分钟还在，停下", "tutorial")
 
     def tap_text(self, item: R.Item, label: str) -> None:
         """点读到的那几个字。只许点 SAFE_TEXT 里的字。"""
         if item[0] not in SAFE_TEXT:
-            raise Halt(f"扫描不许点「{item[0]}」")
+            raise Halt(f"扫描不许点「{item[0]}」", "scan_bug")
         x, y, w, h = item[1]
         self.tap((x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6), label)
 
@@ -211,11 +223,23 @@ class Pages:
         结果：{"属性等级": {...} / None, "属性技能": {"page", "pages", "full"} / None, "强化详情": {属性: {项目: 数}}, "职能精通": {...} / None}。"""
         cur = self.look()
         if R.knight_page(cur[2]) is None:                 # 已经在公主骑士强化里（底下的「强化」是亮着的，读字常读不出来）就不用点
-            nav = R.find_text(cur[2], "强化", y0=660)
-            if nav is None:
-                self.log.say("  底下那一排里没读到「强化」，公主骑士强化这一次不读。")
+            nav = spot = None
+            for _ in range(LOOKS):                        # 没读到先多看几眼；一直没读到就照「角色」「剧情」中间的位置点（2027-01-01 一位玩家：旧版读字组件漏读这两个字）
+                nav = R.find_text(cur[2], "强化", y0=660)
+                spot = None if nav is not None else nav_between(cur[2])
+                if nav is not None:
+                    break
+                self.sleep(0.5)
+                cur = self.look()
+            if nav is None and spot is None:
+                self.log.say("  ! 底下那一排里没读到「强化」，公主骑士强化这一次不读。可能的原因：游戏没停在某个角色的强化页；有弹窗、公告盖着底下那一排。"
+                             "怎么办：把挡着的关掉、停在某个角色的强化页，再点「继续扫描」或者「公主骑士强化」。")
                 return None
-            self.tap_text(nav, "底下的「强化」（公主骑士强化）")
+            if nav is not None:
+                self.tap_text(nav, "底下的「强化」（公主骑士强化）")
+            else:
+                self.log.event("scan_nav_guess", box=[round(v) for v in spot])
+                self.tap(spot, "底下「角色」和「剧情」中间的「强化」（字没读出来，照位置点）")
             for _ in range(LOOKS + 2):
                 self.sleep(0.8)
                 cur = self.look()
@@ -506,17 +530,40 @@ class Pages:
                 if shut is None or moved is None or moved >= 20:
                     break
             self.log.event("scan_ex5_drag", moved=moved, offset=offset, done_rows=done_rows)
-            if moved is None:
+            if moved is None:                              # 拖过头了：前后两张图没有一行重叠（2027-01-01 一位玩家：平常挪 272，那一下挪了五百多）
                 self.log.shot(before, "ex5_drag_before", png=True)
                 self.log.shot(cur[1], "ex5_drag_after", png=True)
-                out["why"] = "往下拖了以后对不上挪了多少，停下（已经读到的照样写）"
-                return out
+                cur, moved = self._drag_back(before, cur)
+                if moved is None:
+                    out["why"] = ("往下拖了以后对不上挪了多少，往回拖了几次也没对上，停下（已经读到的照样写）。"
+                                  "可能的原因：扫描的时候有人动了模拟器；电脑太卡，拖一下挪了好几屏。怎么办：别动模拟器，再扫一次「特别装备」")
+                    return out
+                offset += moved                            # 可能是往回多拖了（负的）：不是到底，接着往下拖
+                continue
             if moved < 20:
                 out["rows"] = done_rows
                 return out
             offset += moved
         out["why"] = "读的行数到上限了"
         return out
+
+    def _drag_back(self, before: np.ndarray, cur: tuple) -> tuple[tuple, float | None]:
+        """特别装备列表拖过头了：往回拖，拖到和拖之前那一张对得上为止。返回（现在这一眼, 一共挪了多少；负数 = 回过了头）；对不上是 None。"""
+        a, b = EXS.DRAG
+        for n in range(EX_BACK):
+            self.swipe(b, a, "★5 特别装备列表拖过头了，往回拖", steady=True)
+            self.sleep(0.8)
+            cur = self.look()
+            cur = self.close_item_detail(cur) or cur
+            moved = _shift(before, cur[1])
+            if moved is None:
+                back = _shift(cur[1], before)              # 回过了头：现在这一眼在拖之前的上面
+                moved = -back if back is not None else None
+            self.log.event("scan_ex5_back", n=n + 1, moved=moved)
+            if moved is not None:
+                self.log.say("  ★5 特别装备列表拖过头了，往回拖了一点，接上了。", detail=True)
+                return cur, moved
+        return cur, None
 
     def close_item_detail(self, cur: tuple) -> tuple | None:
         """「道具详情」窗口开着就点它的「关闭」，返回关掉以后的一眼；没有这个窗口返回 None。

@@ -46,6 +46,7 @@ TITLE_BOX = (76, 14, 180, 48)            # 左上角的页面标题（「角色�
 BANNER_Y = (100, 128)                    # 名字横条里面的上下范围
 BANNER_MID = 331                         # 横条左右居中在这
 ICON = (98, 568, 0.76)                   # 左下角方头像：中心 x、y，相对黎明界名单卡片的缩放
+RIBBON_BOX = (36, 505, 80, 70)           # 头像左上角可能盖着「同步强化可能」的带子：看这一块的左上三角有多少是橙的
 NEXT_BOX = (1238, 344, 26, 32)           # 右边的 ▶
 FIRST_CARD = (110, 160, 230, 70)         # 列表里第一张卡的中间一块
 LOVE_BOX = (300, 518, 92, 28)            # 左下角那一栏：好感度后面的数
@@ -81,9 +82,21 @@ def load_units(gd: Any) -> dict[int, Unit]:
 
 
 # ---------------------------------------------------------------- 认人
-def identify(units: dict[int, Unit], faces: FaceBook, base: str, fp: np.ndarray | None, role: str | None, attr: str | None) -> tuple[int | None, str]:
-    """这一页是哪个角色：(编号或 None, 怎么认的)。base：横条上读到的本名（可能是空的）。"""
-    uid, _score = faces.identify(fp, role, attr) if fp is not None else (None, 0.0)
+def has_ribbon(norm: np.ndarray) -> bool:
+    """左下角的头像上盖没盖「同步强化可能」的橙色带子（2027-01-01 那位玩家有 109 个角色盖着；盖着的 ≥0.51，没盖的 ≤0.007）。"""
+    import cv2
+
+    x, y, w, h = RIBBON_BOX
+    p = cv2.cvtColor(np.ascontiguousarray(norm[y:y + h, x:x + w]), cv2.COLOR_BGR2HSV)
+    rows, cols = np.mgrid[0:h, 0:w]
+    tri = rows / h + cols / w < 0.9
+    return float(((p[..., 0] < 14) & (p[..., 1] > 150) & (p[..., 2] > 200) & tri).sum()) / float(tri.sum()) > 0.25
+
+
+def identify(units: dict[int, Unit], faces: FaceBook, base: str, fp: np.ndarray | None, role: str | None, attr: str | None,
+             ribbon: bool = False) -> tuple[int | None, str]:
+    """这一页是哪个角色：(编号或 None, 怎么认的)。base：横条上读到的本名（可能是空的）；ribbon：头像左上角盖着带子（见 has_ribbon）。"""
+    uid, _score = (faces.identify(fp, role, attr, **({"ribbon": True} if ribbon else {}))) if fp is not None else (None, 0.0)
     if uid is not None and uid in units and (not base or units[uid].base == base):
         return uid, "头像"
     same = [u for u in units.values() if base and u.base == base]
@@ -147,6 +160,7 @@ class Seen:
     skills: dict[str, int] = field(default_factory=dict)       # UB / 技能1 / 技能2 / EX
     equip: list[int | None] | None = None    # 六个装备格的强化星数，None = 没穿 / 未开放
     missed: list[str] = field(default_factory=list)            # 没换过去、没读成的页签
+    sure: bool = False                       # 单个角色练度：品级和六格装备连着两次读到一样（要写给所有角色的，必须是这样才写）
 
 
 @dataclass
@@ -165,6 +179,8 @@ class ScanResult:
         return [s for s in self.seen if s.uid is None]
 
 
+AGAIN_LOOKS = 5                                  # 单个角色练度：品级和装备最多再看这么多眼，连着两次一样就算数
+WHERE_ONE = "请在游戏里点「角色」，点进要扫描的那个角色，停在右边有「装备」「才能开花」这些页签的页面，再点一次「单个角色练度」"
 EQUIP_TRIES = 3                                  # 快速扫描：同一个品级连着这么多个角色的装备页签都没打开，这个品级就不再去开了
 
 
@@ -172,6 +188,7 @@ class Scan:
     fast = False                                 # 快速扫描（见 __init__）；自测里用 __new__ 做出来的没有调 __init__，照不快的算
     ref_now = False                              # 快速扫描：这个角色的装备成了这个品级的标准（记录里写一句）
     started = arc = False                        # 「继续扫描」用的几样（见 __init__）；__new__ 做出来的照「从头扫、不记进度」算
+    single = False                               # 只读游戏上停着的这一个角色（见 one）：不点列表、不点 ▶
     resume: dict[str, Any] | None = None
     on_progress: Any = None
     walked: dict[str, Any] | None = None
@@ -216,7 +233,7 @@ class Scan:
 
     def _tap(self, box: tuple[float, float, float, float], label: str) -> None:
         if box not in (FIRST_CARD, NEXT_BOX):
-            raise Halt("扫描只许点列表里的第一张卡和右边的 ▶")
+            raise Halt("扫描只许点列表里的第一张卡和右边的 ▶", "scan_bug")
         w, h = self.dev.size
         sx, sy = w / NORM_W, h / NORM_H
         self.human.wait(self.human.react_delay())
@@ -250,9 +267,9 @@ class Scan:
                 return text
         return ""
 
-    def _halt(self, img: np.ndarray, why: str) -> None:
+    def _halt(self, img: np.ndarray, what: str, tag: str, fix: str = "") -> None:
         self.log.shot(img, "scan_stop", png=True)
-        raise Halt(why)
+        raise Halt(what, tag, fix=fix)
 
     def _read(self, img: np.ndarray, norm: np.ndarray, extent: tuple[int, int]) -> tuple[str, dict | None]:
         """横条上的本名（读不出来是空串）和左下角的头像。"""
@@ -279,7 +296,7 @@ class Scan:
         """在「角色强化」页一个一个往后翻（只点列表里的第一张卡和右边的 ▶），转完一圈回到第一个就算读完（done）。"""
         t0 = time.time()
         if not ocr.available():
-            raise Halt("这台电脑上读字的组件没装好，读不了名字和等级：" + ocr.why_missing())
+            raise Halt("这台电脑上读字的组件没装好，读不了名字和等级" + ocr.why_text(), "no_ocr")
         out = self.out
         entered = tapped_first = False
         first = prev = None
@@ -298,6 +315,8 @@ class Scan:
             plain, icon = False, None            # plain：快速扫描停在没有名字横条的页上（专用装备页、★6 角色的才能开花页），照头像认人
             if extent is None:                   # 不是「角色强化」页（或者被什么盖住了）：只有还没进去、而且在列表上，才点第一张卡
                 title = self._title(img)
+                if "览" in title and self.single:
+                    self._halt(img, "现在是「角色」列表，没停在某个角色上，停下", "scan_list", fix=WHERE_ONE)
                 if "览" in title and not entered and not tapped_first:
                     self.log.say("  现在是：角色一览。点第一张卡进去。")
                     self._tap(FIRST_CARD, "列表里的第一张角色卡")
@@ -319,8 +338,11 @@ class Scan:
                 if bad <= 6:
                     self.stop.sleep(0.5)
                     continue
-                where = "读到一半回到了角色列表" if ("览" in title and entered) else "名字的横条找不到了：不是「角色强化」页，或者有东西盖在上面"
-                self._halt(img, f"{where}，停下。请把游戏停在「角色」列表或者某个角色的强化页再来")
+                if self.single:
+                    self._halt(img, "没看到角色的强化页面，停下（画面已存下来）", "scan_elsewhere", fix=WHERE_ONE)
+                if "览" in title and entered:
+                    self._halt(img, "读到一半回到了角色列表，停下", "scan_moved")
+                self._halt(img, "名字的横条找不到了，停下（画面已存下来）", "scan_elsewhere")
             entered, switched = True, 0
             if plain:
                 base, self.text = "", ""
@@ -331,7 +353,7 @@ class Scan:
                 if bad <= 4:
                     self.stop.sleep(0.4)
                     continue
-                self._halt(img, "「角色强化」页上左下角的头像没找到，停下（画面已存下来）")
+                self._halt(img, "「角色强化」页上左下角的头像没找到，停下（画面已存下来）", "scan_icon")
             fp = icon["fp"]
             if not base and not plain and noname < 3:       # 名字没读出来：多半是换角色的过渡还没完，等一下再读几次
                 noname += 1
@@ -350,19 +372,21 @@ class Scan:
                     out.done = True
                     break
                 if stuck >= 3:                   # 名单转到底会回到第一个；读了好几个以后 ▶ 点不动，是有东西挡住了（讲解、弹窗……）：不当成读完
-                    self._halt(img, f"读到第 {len(out.seen)} 个以后，点了几次 ▶ 都还是同一个角色：多半有东西挡住了，停下（画面已存下来），"
-                                    "这一次不写账号数据。把挡住的东西关掉（游戏别换角色），再点「扫描角色和练度」里的「继续扫描」——从停下的地方接着扫，读过的不重读")
+                    self._halt(img, f"读到第 {len(out.seen)} 个以后，点了几次 ▶ 都还是同一个角色，停下（画面已存下来），这一次不写账号数据", "scan_same")
             else:
                 stuck = 0
                 if first is not None and CD.same_card(first, fp) >= SAME_FACE:
                     self.log.say("  又回到了第一个角色：全部读完。")
                     out.done = True
                     break
-                if self.arc and out.seen and identify(self.units, self.faces, base, fp, icon["role"], icon["attr"])[0] == self.walked["first"]:
+                if self.arc and out.seen and identify(self.units, self.faces, base, fp, icon["role"], icon["attr"], has_ribbon(norm))[0] == self.walked["first"]:
                     self._join_arc()             # 接着上一次往后走，走到了上一次的第一个：中间那一段上一次读过了，转完一圈
                     out.done = True
                     break
                 unread_run = self._note(img, base, icon, unread_run)
+                if self.single:                  # 只读这一个：不往后翻
+                    out.done = True
+                    break
                 if first is None:
                     first = fp
                 if len(out.seen) >= self.max_chars:
@@ -376,6 +400,34 @@ class Scan:
         out.seconds = round(time.time() - t0, 1)
         self.log.event("scan_done", done=out.done, count=len(out.seen), unknown=len(out.unknown), taps=out.taps, seconds=out.seconds)
         return out
+
+    def one(self) -> Seen:
+        """「单个角色练度」（2027-01-02 用户要的）：只读游戏上现在停着的这一个角色，四个页签一项一项读；不点列表、不点 ▶。
+        读完回「装备」页再看几眼：品级和六格装备可能要写给所有角色，连着两次读到一样才算数（图标还在加载的时候会少读一格）。"""
+        self.single = True
+        self.walk()
+        s = self.out.seen[-1]
+        if s.uid is not None:
+            self._again(s)
+        return s
+
+    def _again(self, s: Seen) -> None:
+        cur = self.pages.open_tab("equip", self.pages.look(unit_page=True))
+        if cur is None:
+            self.log.event("scan_again", why="装备页签没打开")
+            return
+        img, norm, _items = cur
+        reads: list[tuple[int | None, list[int | None]]] = []
+        for _ in range(AGAIN_LOOKS):
+            got = (read_number(img, RANK_BOX, "rank") or read_number(img, RANK_BOX_OLD, "rank"), R.equip_slots(norm))
+            reads.append(got)
+            if got[0] is not None and len(reads) >= 2 and reads[-2] == got:
+                s.rank, s.equip, s.sure = got[0], list(got[1]), True
+                break
+            self.stop.sleep(0.4)
+            img = self._shot()
+            norm = to_norm(img)
+        self.log.event("scan_again", reads=[[r, e] for r, e in reads], sure=s.sure)
 
     def read_ex5(self) -> dict[str, Any] | None:
         """再去「主菜单 → 道具 → 特别装备」读仓库里全部 ★5 特别装备（2026-12-04 用户定：只读仓库里的 ★5，角色身上装着的也在仓库里）。"""
@@ -400,7 +452,7 @@ class Scan:
     def run_ex5(self) -> ScanResult:
         """只读仓库里的 ★5 特别装备（游戏停在底下有导航栏的页面）。试这一段的时候用。"""
         if not ocr.available():
-            raise Halt("这台电脑上读字的组件没装好：" + ocr.why_missing())
+            raise Halt("这台电脑上读字的组件没装好" + ocr.why_text(), "no_ocr")
         t0 = time.time()
         self.out.ex5 = self.read_ex5()
         self.out.seconds = round(time.time() - t0, 1)
@@ -420,7 +472,7 @@ class Scan:
     def run_alpha(self) -> ScanResult:
         """只读阿尔法强化（游戏停在底下有导航栏的页面，或者已经在迷宫首页 / 阿尔法强化页）。试这一段的时候用。"""
         if not ocr.available():
-            raise Halt("这台电脑上读字的组件没装好：" + ocr.why_missing())
+            raise Halt("这台电脑上读字的组件没装好" + ocr.why_text(), "no_ocr")
         t0 = time.time()
         self.out.alpha = self.read_alpha()
         self.out.seconds = round(time.time() - t0, 1)
@@ -436,7 +488,7 @@ class Scan:
     def run_account(self) -> ScanResult:
         """只读账号的公主骑士强化（游戏要停在某个角色的「角色强化」页）。试这一段的时候用。"""
         if not ocr.available():
-            raise Halt("这台电脑上读字的组件没装好：" + ocr.why_missing())
+            raise Halt("这台电脑上读字的组件没装好" + ocr.why_text(), "no_ocr")
         t0 = time.time()
         self.out.knight = self.read_knight()
         self.out.seconds = round(time.time() - t0, 1)
@@ -445,7 +497,8 @@ class Scan:
     def _note(self, img: np.ndarray, base: str, icon: dict, unread_run: int) -> int:
         """记下这一页的角色。返回连续认不出来的个数。"""
         out = self.out
-        uid, how = identify(self.units, self.faces, base, icon["fp"], icon["role"], icon["attr"])
+        ribbon = has_ribbon(to_norm(img))
+        uid, how = identify(self.units, self.faces, base, icon["fp"], icon["role"], icon["attr"], ribbon)
         self._at(uid)
         s = Seen(uid, self.text, how, read_number(img, LEVEL_BOX, "level"),
                  read_number(img, RANK_BOX, "rank") or read_number(img, RANK_BOX_OLD, "rank"), read_number(img, LOVE_BOX, "love"))
@@ -465,7 +518,7 @@ class Scan:
         self._passed(s)
         n = len(out.seen)
         if uid is not None:
-            if how != "头像":                    # 靠名字认出来的：把这张头像记进头像库，黎明界里就认得了
+            if how != "头像" and not ribbon:     # 靠名字认出来的：把这张头像记进头像库，黎明界里就认得了（盖着带子的不记：黎明界里没有带子）
                 self.faces.learn(uid, icon["fp"], icon["role"], icon["attr"])
             name = self.units[uid].name
             more = ""
@@ -479,18 +532,19 @@ class Scan:
                     more = f"　★{q(s.rarity)}　专武 {ue}" + (f"　装备 {eq}（品级 {s.rank} 的装备都按这个算）" if self.ref_now else "") + tail
                 else:
                     more = f"　★{q(s.rarity)}　专武 {ue}　技能 {sk}　装备 {eq}{tail}"
-            self.log.say(f"  [{n:3d}] {name}　等级 {s.level or '？'}　品级 {s.rank or '？'}　好感 {'？' if s.love is None else s.love}{more}")
+            head = "读到了：" if self.single else f"[{n:3d}] "
+            self.log.say(f"  {head}{name}　等级 {s.level or '？'}　品级 {s.rank or '？'}　好感 {'？' if s.love is None else s.love}{more}")
             unread_run = 0
         else:
-            self.log.say(f"  [{n:3d}] 没认出来：{how}")
+            self.log.say(("  " if self.single else f"  [{n:3d}] ") + f"没认出来：{how}")
             unread_run += 1
             if len(out.unknown) <= 5:
                 self.log.shot(img, f"scan_unknown_{n}", png=True)
             if unread_run >= UNREAD_RUN:
-                self._halt(img, f"连续 {UNREAD_RUN} 个角色都没认出来，不像是个别的问题，停下")
+                self._halt(img, f"连续 {UNREAD_RUN} 个角色都没认出来，不像是个别的问题，停下", "scan_unread")
         self.log.event("scan_unit", n=n, unit=uid, how=how, text=s.text, level=s.level, rank=s.rank, love=s.love,
                        role=icon["role"], attr=icon["attr"], power=s.power, rarity=s.rarity, ue1=s.ue1, ue2=s.ue2, skills=s.skills, equip=s.equip,
-                       missed=s.missed, **({"equip_ref": self.ref_now} if self.fast else {}),
+                       missed=s.missed, **({"equip_ref": self.ref_now} if self.fast else {}), **({"ribbon": True} if ribbon else {}),
                        # 读页签这一段用了多久、整页读字几次共多少毫秒、截图几张共多少毫秒（查哪台电脑慢在哪）
                        secs=round(time.perf_counter() - t0, 2), looks=self.pages.looks - looks0, ocr_ms=round(self.pages.ocr_ms - ocr0),
                        shots=self.shots - shots0, shot_ms=round(self.shot_ms - shot0))

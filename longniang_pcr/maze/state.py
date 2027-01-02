@@ -45,6 +45,7 @@ class Fight:
     said_defeat: bool = False                    # 失败页面上该说的话说过了
     hp: int | None = None                        # 这一次打的时候最后读到敌人还剩多少血（战斗画面顶上那行数；没有 / 没读到 None）
     hp_top: int | None = None                    # 敌人的总血量（读到过一次就记着，后面的读数拿它核对）
+    hands: int = -1                              # 认这一场的时候你动过模拟器几次：之后又动过，眼前的就不一定还是这一场（见 battle.on_ready）；-1 = 没记
     kept: bool = False                           # 这一次没换队，用的是前面留下的那一队（勾了「普通战斗不换队」）
 
 

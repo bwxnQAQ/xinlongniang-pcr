@@ -75,7 +75,7 @@ def radios(norm: np.ndarray, items: list[Item]) -> dict[str, Any] | None:
     elif b_off >= BLUE_ON and b_on <= BLUE_OFF:
         sel = False
     else:
-        raise Halt(f"「{TITLE}」看不出选的是「开启」还是「关闭」（两个圆钮的蓝色 {b_on:.0f} / {b_off:.0f}），停下")
+        raise Halt(f"「{TITLE}」看不出选的是「开启」还是「关闭」（两个圆钮的蓝色 {b_on:.0f} / {b_off:.0f}），停下", "exset_unclear")
     ox = off[1][0] + RADIO_DX
     return {"on": sel, "off_box": (ox - 12, cy_off - 12, 24, 24), "blue": (round(b_on), round(b_off)), "title_y": ty}
 
@@ -94,7 +94,7 @@ class ExSettings:
         items = [(str(t), tuple(int(v) for v in b), float(s)) for t, b, s in ocr.read_items(norm) if float(s) >= 0.5]
         word = rules.blocked_word("".join(t for t, _b, _s in items))
         if word:
-            raise Halt(f"画面上有「{word}」，停下")
+            raise Halt(f"画面上有「{word}」，停下", "exset_blocked")
         return norm, items
 
     def _tap_item(self, it: Item, label: str) -> None:
@@ -109,7 +109,7 @@ class ExSettings:
             got = ok(items)
             if got:
                 return norm, items, got
-        raise Halt(f"去设定的路上没等到「{what}」，停下")
+        raise Halt(f"去设定的路上没等到「{what}」，停下", "exset_lost")
 
     # ---- 一路点过去 ----
     def run(self) -> str:
@@ -128,7 +128,7 @@ class ExSettings:
         if find(items, "关闭特别装备选择时", exact=False) is None and find(items, "排除设定", exact=False) is None:
             row = find(items, "特别装备", x0=100, x1=400, y1=600)
             if row is None:
-                raise Halt("设定的「角色」页签上没找到「特别装备」那一行，停下")
+                raise Halt("设定的「角色」页签上没找到「特别装备」那一行，停下", "exset_missing")
             self._tap_item(row, "设定「特别装备」那一行（展开）")
             self.sleep(0.8)
         got = None
@@ -141,7 +141,7 @@ class ExSettings:
                 self.swipe(*DRAG, "往下翻设定列表")
                 self.sleep(0.9)
         if got is None:
-            raise Halt(f"设定里翻到底也没找到「{TITLE}」，停下")
+            raise Halt(f"设定里翻到底也没找到「{TITLE}」，停下", "exset_missing")
         if got["on"]:
             self.say(f"  设定里「{TITLE}」现在是「开启」，按你的同意改成「关闭」。")
             self.tap(got["off_box"], "「关闭」圆钮")
@@ -150,9 +150,9 @@ class ExSettings:
             norm, items = self.look()
             again = radios(norm, items)
             if again is None:
-                raise Halt(f"点了「关闭」以后「{TITLE}」那一项不见了（可能冒出了没见过的框），停下")
+                raise Halt(f"点了「关闭」以后「{TITLE}」那一项不见了，停下", "exset_failed")
             if again["on"]:
-                raise Halt(f"点了「关闭」以后「{TITLE}」还是「开启」，停下")
+                raise Halt(f"点了「关闭」以后「{TITLE}」还是「开启」，停下", "exset_failed")
             result = "changed"
             self.say(f"  改好了：「{TITLE}」现在是「关闭」（又读了一遍）。")
         else:
@@ -160,7 +160,7 @@ class ExSettings:
             self.say(f"  设定里「{TITLE}」已经是「关闭」，不用改。")
         close = find(items, "关闭", x0=540, y0=600, x1=740)
         if close is None:
-            raise Halt("设定框底下的「关闭」按钮没找到，停下")
+            raise Halt("设定框底下的「关闭」按钮没找到，停下", "exset_lost")
         self._tap_item(close, "设定框「关闭」")
         _n, items, home = self._wait(lambda it: None if find(it, "设定", x0=540, y1=90, x1=740) else find(it, "我的主页", y0=NAV_Y),
                                      "设定框关上")

@@ -28,8 +28,26 @@ from longniang_pcr.sim import request as R
 from longniang_pcr.sim import skip as SK
 from longniang_pcr.sim.cache import CAP as CACHE_CAP, ResultCache
 from longniang_pcr.sim.gamedata import KIND_CN, MODE_CHANGE, SUMMON, GameData, read_db
-from longniang_pcr.sim.netwatch import QUIET_LIMIT, NetWatch, explain_stall
+from longniang_pcr.sim.netwatch import QUIET_LIMIT, NetWatch, StartWatch, explain_stall
 from longniang_pcr.sim.server import Server, ServerInfo, find_exe, memory_mb, open_local, port_in_use, read_log
+from longniang_pcr.reasons import Told, gist
+
+START_NONE = ("模拟程序启动不了。可能的原因：杀毒软件拦了它、删了它的文件；下载的文件不完整。"
+              "怎么办：把 %LOCALAPPDATA%\\xinlongniang-pcr\\pcrcalc 加进杀毒软件的信任区，再重新启动模拟程序；还不行就重新下载它。")
+START_EXIT = ("模拟程序中途退出了。可能的原因：内存不够（它自己要好几 GB）；杀毒软件拦了它；下载的文件不完整。"
+              "怎么办：关掉占内存的软件，把 %LOCALAPPDATA%\\xinlongniang-pcr\\pcrcalc 加进杀毒软件的信任区，再重新启动模拟程序；还不行就重新下载它。")
+START_SLOW = ("模拟程序等了太久还没准备好。可能的原因：电脑正忙、硬盘很慢；网络很慢，第一次要下的数据还没下完。"
+              "怎么办：关掉别的占电脑的程序，再重新启动模拟程序；第一次启动的话开着代理（全局 / 系统代理）再试。")
+START_BROKE = ("模拟程序加载数据的时候出错了，没法往下走。可能的原因：下载到一半断了；这一版 PCRCalculator 还读不了最新的游戏数据。"
+               "怎么办：检查一下网络，再重新启动模拟程序；一直这样就等 PCRCalculator 出新版（新龙娘pcr 会自动同步）。")
+
+
+def start_failed(alive: bool, plain: str, reason: str, tail: str) -> str:
+    """模拟程序没起来：先是给人看的（出了什么事、可能的原因、怎么办），英文的原文放在最后，留着排查用。"""
+    head = plain or (START_SLOW if alive else START_EXIT)
+    return (head + "\n（下面是它自己的日志，排查用）" + (f"\n它说：{reason}" if reason else "")
+            + f"\n日志最后几行（完整的在 logs\\sim_server.log）：\n{tail}")
+
 
 READY = "在"
 PREPARING = "模拟正在准备"
@@ -316,7 +334,7 @@ class Simulator:
             cmd = [str(x) for x in self.cfg["command"]]
             info = ServerInfo(Path(cmd[-1]).parent, Path(cmd[-1]), "command:" + " ".join(cmd), cmd)
         if info is None:
-            return self._off("没找到 PCRCalculator 的模拟程序（设置里的「模拟程序在哪」）", load_snapshot=True)
+            return self._off("没找到 PCRCalculator 的模拟程序。可能的原因：还没下载过，或者被杀毒软件删了。怎么办：在界面上点「模拟」那一行重新下载", load_snapshot=True)
         _kill_leftover(self.state_file)
         persistent = str(self.cfg.get("persistent_data_path") or default_cache_dir())
         Path(persistent).mkdir(parents=True, exist_ok=True)
@@ -355,7 +373,8 @@ class Simulator:
         self.gamedata = self._load_gamedata(cn, persistent)
         if self.gamedata is None:
             self.stop()
-            return self._off(f"找不到模拟程序这次用的国服数据库（prod{cn}.db），也没有游戏资料快照", load_snapshot=False)
+            return self._off("模拟程序开起来了，可国服的数据库没找到。可能的原因：下载到一半断了，或者文件被清理软件删了。"
+                             f"怎么办：检查一下网络，再重新启动模拟程序。\n（排查用：没找到 prod{cn}.db，也没有游戏资料快照）", load_snapshot=False)
         self._write_state()
         self._say(f"模拟程序准备好了（{self.server.ready_seconds} 秒，国服数据 {cn_time_text(cn)}）")
         return True
@@ -367,17 +386,18 @@ class Simulator:
                                  version_data=version_data, persistent_path=persistent)
             self.server.start()
         except OSError as e:
-            return f"模拟程序启动不了：{e}"
+            return START_NONE + f"\n（排查用：{e}）"
         self.status = SimStatus(PREPARING, "第一次要加载数据", self.server.port, self.server.proc.pid, program=info.identity, owner=True,
                                 owner_pid=os.getpid(), version=install.version_of(info.folder))
         self._write_state()
-        if self.server.wait_ready(float(self.cfg.get("ready_timeout") or 900), tick):
+        watch = StartWatch(self.server.log_file)
+        if self.server.wait_ready(float(self.cfg.get("ready_timeout") or 900), tick, give_up=watch.give_up):
             return ""
-        why = "中途退出了" if not self.server.alive() else "等了太久还没准备好"
+        alive, plain = self.server.alive(), watch.explain()
         tail, reason = self.server.log_tail(5), self.server.log_reason()
         self._failed_log = self.server.log_file       # 关掉以后还要看它的日志（是不是国服数据读不了）
         self.stop()
-        return f"模拟程序{why}。" + (f"它说：{reason}\n" if reason else "") + f"日志最后几行（完整的在 logs\\sim_server.log）：\n{tail}"
+        return start_failed(alive, plain or (START_BROKE if alive and watch.give_up() else ""), reason, tail)
 
     # ---------------------------------------------------------------- 国服最新数据它读不了：退回上一版
     @staticmethod
@@ -478,13 +498,15 @@ class Simulator:
             if d.get("state") == READY:
                 if self._attach():
                     return True
-                return self._off("新龙娘pcr 的窗口开着的模拟程序接不上", load_snapshot=True)
+                return self._off("新龙娘pcr 的窗口开着的模拟程序接不上。可能的原因：它刚好退出了，或者电脑太忙没来得及回答。"
+                                 "怎么办：等界面上「模拟」那一行变绿再来一次；一直这样就点那一行重新启动它", load_snapshot=True)
             if d.get("state") != PREPARING or not _pid_alive(int(d.get("owner_pid") or 0)):
                 return self._off(str(d.get("reason") or "新龙娘pcr 的窗口那边的模拟程序没开成"), load_snapshot=True)
             if tick:
                 tick(time.time() - t0)
             time.sleep(0.5)
-        return self._off("等新龙娘pcr 的窗口那边的模拟程序准备好，等了太久", load_snapshot=True)
+        return self._off("等新龙娘pcr 的窗口那边的模拟程序准备好，等了太久。可能的原因：它还在下载、热身。"
+                         "怎么办：看一眼界面上「模拟」那一行，变绿了再来一次", load_snapshot=True)
 
     def _attach(self) -> bool:
         """运行目录里记着一个开着的模拟程序、而且它能回答：接上去用。"""
@@ -623,7 +645,7 @@ class Simulator:
         watch：热身用。给了就不按固定时限等回答，而是每秒调用一次 watch(这一批已经等了几秒)，由它决定要不要放弃（抛异常）。
         skills：热身用。请求里多要每次放技能的记录（Outcome.skills），看召唤、变身放没放出来。"""
         if not self.ready:
-            raise SimDown(self.status.reason or "模拟程序没在运行")
+            raise SimDown(gist(self.status.reason) or "模拟程序没在运行", "no_sim")
         gd = self.gamedata
         keys = [self.key(b, account, boss_hp, skills) for b in battles]
         out: list[R.Outcome | None] = [None] * len(battles)
@@ -883,9 +905,9 @@ class Simulator:
                 if (self.status.owner and self.server is not None and not self.server.alive()) or \
                         not port_in_use("127.0.0.1", self.status.port):
                     self.status = SimStatus(OFF, "模拟程序中途退出了")
-                    raise SimDown("模拟程序中途退出了（热身的时候）")
+                    raise SimDown("模拟程序中途退出了（热身的时候）", "sim_gone")
             if net.quiet() >= QUIET_LIMIT:
-                raise SimDown(f"模拟程序 {net.quiet() / 60:.0f} 分钟没有一点动静：日志没有新内容，这一批热身（{waited:.0f} 秒）也没算完")
+                raise SimDown(f"模拟程序 {net.quiet() / 60:.0f} 分钟没有一点动静：日志没有新内容，这一批热身（{waited:.0f} 秒）也没算完", "sim_silent")
             if progress:
                 progress(count["done"], count["total"])
 
@@ -984,9 +1006,9 @@ class Simulator:
             e = err
             if self.server is None or (self.status.owner and not self.server.alive()) or not port_in_use("127.0.0.1", self.status.port):
                 self.status = SimStatus(OFF, f"模拟程序中途退出了：{e}")
-            raise SimDown(f"模拟程序没回答：{e}") from e
+            raise SimDown(f"模拟程序没回答（{e}）", "sim_gone" if self.status.state == OFF else "sim_silent") from e
         if not isinstance(answers, list) or len(answers) != len(body):
-            raise SimDown("模拟程序回答的条数和请求对不上")
+            raise SimDown("模拟程序回答的条数和请求对不上", "bug")
         with self._lock:
             self.sent += len(body)
         return answers
@@ -1028,7 +1050,7 @@ class _Stopped(Exception):
     """热身时点了停止。"""
 
 
-class SimDown(Exception):
+class SimDown(Told):
     """模拟程序不能用（没启动、退出了、没回答）。"""
 
 

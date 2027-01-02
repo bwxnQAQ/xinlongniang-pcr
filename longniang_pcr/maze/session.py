@@ -206,7 +206,9 @@ class Session:
                 s = res.state or {}
                 console.progress(restarts=restarts + misses + (1 if res.restart else 0))
                 if not res.ok:
-                    self.log.say("  ! 回到迷宫首页以后门票（通行证）对不上" + (f"：{res.pass_note}" if res.pass_note else "") + "。请看一眼游戏里的门票数量。")
+                    self.log.say("  ! 回到迷宫首页以后门票（通行证）对不上" + (f"：{res.pass_note}" if res.pass_note else "") + "。")
+                    self.log.say("    可能的原因：这中间你自己用过通行证，或者在别的设备上打过；通行证刚好回了几张；数字被弹窗盖住、读错了。")
+                    self.log.say("    怎么办：看一眼游戏里的通行证有几张，对得上就再开始；平白少了就点「导出排查包」发过来。")
                     out.code, out.ending = 1, "停下了：门票对不上"
                     return out
                 if res.cleared:

@@ -57,8 +57,22 @@ MAX_UNPACK = 800 << 20
 KEEP_BACKUPS = 3
 
 
+# （可能的原因, 怎么办）：2027-01-01 用户定的，每次报错都写上（longniang_pcr/reasons.py 那一套；这个脚本要能换掉那个包，不导入它）
+NETWORK = ("连不上 GitHub，或者网络时断时续（国内常常这样）", "开着代理（全局 / 系统代理）再点一次。不更新也照常能用")
+MIDDLE = ("中间有东西换掉了 GitHub 回的内容：公司、学校、酒店的网络要先登录，或者代理出了毛病", "在浏览器里打开 github.com 看看通不通，换个网络、换个代理再点一次。不更新也照常能用")
+PACKAGE = ("GitHub 上发布的这一版有问题，不是你电脑的问题", "过几天再更新。现在这一份没有动过，照常能用")
+
+
 class UpdateError(Exception):
-    """没更新成（原因写给人看）。"""
+    """没更新成。str(e) = 出了什么事；pair = （可能的原因, 怎么办）。"""
+
+    def __init__(self, what: str, pair: tuple[str, str] = PACKAGE):
+        super().__init__(what)
+        self.why, self.fix = pair
+
+
+def told(head: str, e: UpdateError) -> list[str]:
+    return [f"  × {head}：{e}。", f"    可能的原因：{e.why}。", f"    怎么办：{e.fix}。"]
 
 
 # ---------- 版本 ----------
@@ -112,7 +126,7 @@ class Net:
         class OnlyAllowed(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
                 if not net.allow(newurl):
-                    raise UpdateError(f"被带去了 GitHub 以外的地址（{urllib.parse.urlsplit(newurl).hostname}），不去")
+                    raise UpdateError(f"被带去了 GitHub 以外的地址（{urllib.parse.urlsplit(newurl).hostname}），不去", MIDDLE)
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
         self.opener = urllib.request.build_opener(OnlyAllowed())     # 代理照系统的来（Windows 设置里的代理、HTTPS_PROXY）
@@ -125,23 +139,23 @@ class Net:
             return self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                raise UpdateError(f"GitHub 上没找到（{REPO}）：仓库还没建好、不是公开的，或者这个版本被撤掉了") from None
+                raise UpdateError(f"GitHub 上没找到（{REPO}）", ("这个版本刚被撤掉了，或者仓库改了名字、不公开了", "过几天再点。现在这一份没有动过，照常能用")) from None
             limited = e.code == 429 or (e.code == 403 and (e.headers.get("x-ratelimit-remaining") == "0" or e.headers.get("retry-after")))
             if limited:
-                raise UpdateError("GitHub 说查得太频繁了（没登录的每小时只能查 60 次），过一会儿再点") from None
-            raise UpdateError(f"GitHub 回的是 {e.code} {e.reason}（要是开着代理或者在公司 / 学校的网络里，可能是被它拦了）") from None
+                raise UpdateError("GitHub 说查得太频繁了", ("没登录的每小时只能查 60 次；开着代理的话，是和别人合着算的", "过一个小时再点，或者换一个代理的节点。不更新也照常能用")) from None
+            raise UpdateError(f"GitHub 回的是 {e.code} {e.reason}", MIDDLE) from None
         except UpdateError:
             raise
         except (urllib.error.URLError, OSError) as e:
             why = getattr(e, "reason", e)
-            raise UpdateError(f"连不上 GitHub（{why}）。检查网络，需要的话开着代理再点一次") from None
+            raise UpdateError(f"连不上 GitHub（{why}）", NETWORK) from None
 
     def json(self, url: str) -> Any:
         with self.open(url) as r:
             try:
                 return json.loads(r.read(8 << 20).decode("utf-8"))
             except (ValueError, OSError) as e:
-                raise UpdateError(f"GitHub 回的东西看不懂（{e}）") from None
+                raise UpdateError(f"GitHub 回的东西看不懂（{e}）", MIDDLE) from None
 
     def download(self, url: str, dst: Path, progress: Callable[[int, int], None] | None = None) -> int:
         part = dst.with_name(dst.name + ".part")
@@ -155,15 +169,16 @@ class Net:
                         break
                     done += len(buf)
                     if done > MAX_ZIP:
-                        raise UpdateError("下载的东西大得不对，不要了")
+                        raise UpdateError("下载的东西大得不对，不要了", MIDDLE)
                     f.write(buf)
                     if progress:
                         progress(done, total)
             if total and done != total:
-                raise UpdateError(f"只下到 {done} / {total} 字节，网络断了")
+                raise UpdateError(f"只下到 {done} / {total} 字节，网络断了", NETWORK)
             os.replace(part, dst)
         except (OSError, http.client.HTTPException) as e:
-            raise UpdateError(f"下载到一半断了（{e}）") from None
+            full = getattr(e, "errno", None) == 28 or getattr(e, "winerror", None) == 112
+            raise UpdateError(f"下载到一半断了（{e}）", ("硬盘满了，写不进去", "清出几百 MB 的空间再点一次") if full else NETWORK) from None
         finally:
             try:
                 part.unlink()
@@ -231,13 +246,13 @@ def unpack(zip_path: Path, dst: Path) -> Path:
     try:
         zf = zipfile.ZipFile(zip_path)
     except (zipfile.BadZipFile, OSError) as e:
-        raise UpdateError(f"下载下来的不是个好的压缩包（{e}）") from None
+        raise UpdateError(f"下载下来的不是个好的压缩包（{e}）", MIDDLE) from None
     with zf:
         infos = zf.infolist()
         if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNPACK:
             raise UpdateError("压缩包大得不对，不要了")
         if zf.testzip() is not None:
-            raise UpdateError("压缩包是坏的（下载出了错），再点一次试试")
+            raise UpdateError("压缩包是坏的（下载出了错）", ("网络时断时续，有一段没下对", "再点一次"))
         for info in infos:
             name = entry_name(info)
             if name.endswith("/") or (info.external_attr >> 16) & 0o170000 == 0o120000:      # 文件夹；符号链接不要
@@ -423,7 +438,8 @@ def run(args: list[str], net: Net | None = None, root: Path = ROOT, rt: Path | N
     try:
         best = newest(net, have)
     except UpdateError as e:
-        say(f"  × 没查成：{e}。")
+        for line in told("没查成", e):
+            say(line)
         return 1
     if best is None:
         say("  已经是最新的了。")
@@ -464,10 +480,14 @@ def run(args: list[str], net: Net | None = None, root: Path = ROOT, rt: Path | N
         prune(rt / "backup")
         what = notes(pkg, have)
     except UpdateError as e:
-        say(f"  × 没有更新：{e}。程序还是原来的样子。")
+        for line in told("没有更新，程序还是原来的样子", e):
+            say(line)
         return 1
     except OSError as e:
-        say(f"  × 换文件的时候出错了（{e}），已经恢复成原来的样子。关掉别的占着这个文件夹的程序再试一次。")
+        say("  × 换文件的时候出错了，已经恢复成原来的样子。")
+        say("    可能的原因：有程序正占着这个文件夹（解压软件、网盘同步、第二个新龙娘pcr）；杀毒软件不让改；硬盘满了。")
+        say("    怎么办：把它们关掉，把新龙娘pcr 的文件夹加进杀毒软件的信任区，再点一次。")
+        say(f"    （排查用：{e}）")
         return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)

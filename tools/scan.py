@@ -10,6 +10,8 @@
 命令行：python tools/scan.py              完整扫描（从头扫四项）
         python tools/scan.py --continue   继续扫描：接着上一次停下的地方
         python tools/scan.py --units      只扫角色练度（别的三项不动）
+        python tools/scan.py --one        单个角色练度：只读游戏上停着的这一个角色，四个页签都读（2027-01-02 用户要的）
+        python tools/scan.py --one --for-all   读完把它的品级和六格装备用于账号里所有角色
         python tools/scan.py --knight     只读公主骑士强化
         python tools/scan.py --ex5        只读仓库里的 ★5 特别装备
         python tools/scan.py --alpha      只读阿尔法强化
@@ -23,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from longniang_pcr import config, paths  # noqa: E402
+from longniang_pcr import config, paths, reasons  # noqa: E402
 from longniang_pcr.account import convert, knight, profiles, scan  # noqa: E402
 from longniang_pcr.account.progress import NAMES, STAGES, Progress  # noqa: E402
 from longniang_pcr.account.store import Account  # noqa: E402
@@ -36,12 +38,13 @@ from longniang_pcr.ops.stop import HotkeyWatcher, StopFlag, Stopped  # noqa: E40
 from longniang_pcr.ops.vision.pages import PageBook  # noqa: E402
 from longniang_pcr.sim.simulator import gamedata_for_tools  # noqa: E402
 from longniang_pcr.ui import console  # noqa: E402
-from longniang_pcr.ui.runlog import RunLog  # noqa: E402
+from longniang_pcr.ui.runlog import RunLog, prune_laps  # noqa: E402
 
-MODES = (("--continue", "continue"), ("--units", "units"), ("--knight", "knight"), ("--ex5", "ex5"), ("--alpha", "alpha"),
+MODES = (("--one", "one"), ("--continue", "continue"), ("--units", "units"), ("--knight", "knight"), ("--ex5", "ex5"), ("--alpha", "alpha"),
          ("--account", "account"))
-TITLES = {"full": "完整扫描", "continue": "继续扫描", "units": "只扫角色练度", "knight": "只读公主骑士强化", "ex5": "只读 ★5 特别装备",
+TITLES = {"full": "完整扫描", "continue": "继续扫描", "units": "只扫角色练度", "one": "单个角色练度", "knight": "只读公主骑士强化", "ex5": "只读 ★5 特别装备",
           "alpha": "只读阿尔法强化", "account": "试公主骑士强化（不写）"}
+ONE_LAP = "scan_one"                          # 单个角色练度的记录文件夹单独一个名字：只留最近一次，不把迷宫那几局的记录挤掉
 OLD_PROGRESS = paths.PROJECT_ROOT / "logs" / "scan_progress.json"     # V1.03 以前的进度（只有一份、两小时）：用不上了，见到就删
 
 
@@ -132,6 +135,36 @@ def write_units(res: scan.ScanResult, gd, path: Path, log: RunLog, more: list[st
     log.event("account_saved", stage="units", file=path.name, units=len(acc.units), notes=notes)
 
 
+def write_one(s: scan.Seen, gd, path: Path, prog_path: Path, log: RunLog, for_all: bool) -> bool:
+    """单个角色练度：读到的写进账号数据（for_all：品级和六格装备再用于所有角色）。写成了返回 True；没写的话账号数据原样不动。"""
+    if s.uid is None:
+        log.say("  ! 没认出这是哪个角色，账号数据没有动（画面存在记录文件夹里）。")
+        log.say("    可能的原因：这个角色刚出，PCRCalculator 的国服数据里还没有；左下角的头像或者名字被什么挡住了。")
+        log.say("    怎么办：看一眼游戏画面，把挡着的东西关掉，再点一次「单个角色练度」。")
+        return False
+    if for_all and not (s.sure and s.rank is not None and s.equip is not None):
+        log.say("  ! 品级或者六格装备没读准，不敢用于所有角色，账号数据没有动。")
+        log.say("    可能的原因：装备页签没打开，有弹窗盖着；装备图标还没加载出来；扫描的时候换了角色或者翻了页。")
+        log.say("    怎么办：让游戏停在这个角色的强化页面，别动它，再点一次「单个角色练度」。")
+        return False
+    prev = load_account(path)
+    acc, notes = convert.one_unit(prev, s, gd, for_all)
+    acc.save(path)
+    lost = [what for what, ok in (("等级", s.level is not None), ("品级", s.rank is not None), ("好感度", s.love is not None),
+                                  ("星级", s.rarity is not None), ("专武", s.ue1 is not None), ("技能", len(s.skills) >= 4),
+                                  ("装备", s.equip is not None)) if not ok]
+    if lost and s.uid in prev.units:
+        log.say(f"  ! {'、'.join(lost)}没读出来，还用账号数据里原来的。可能的原因：那一页没打开，或者有弹窗盖着。怎么办：要补上就再点一次「单个角色练度」。")
+    for line in notes:
+        log.say("  " + line)
+    log.say(f"  写进账号数据了：{path.name}。")
+    log.event("account_saved", stage="one", file=path.name, unit=s.uid, for_all=for_all, units=len(acc.units), notes=notes)
+    half = Progress.load(prog_path)
+    if half is not None:                         # 有扫到一半停下的：那里面记着这个角色的旧数，换成新读的
+        half.renew(s.uid, {k: getattr(s, k) for k in scan.DETAIL_KEYS})
+    return True
+
+
 def set_ex5(acc: Account, gd, items: list, why: str) -> list[str]:
     old = len(acc.ex5)
     acc.ex5 = [dict(x) for x in items]
@@ -202,11 +235,14 @@ class Unfinished(Exception):
 def main() -> int:
     console.setup()
     cfg = config.load()
-    log = RunLog("scan", keep=int((cfg.get("logs") or {}).get("keep_laps", 3) or 0))
-    log.brief = not bool(cfg.get("detail_output", False))
-    log.say("")
     args = sys.argv[1:]
     mode = next((m for flag, m in MODES if flag in args), "full")
+    for_all = mode == "one" and "--for-all" in args
+    if mode == "one":                            # 只有这一个角色的几张图：不算进「只留最近几局」里
+        prune_laps(0, force=True, name=ONE_LAP)
+    log = RunLog(ONE_LAP, keep=0) if mode == "one" else RunLog("scan", keep=int((cfg.get("logs") or {}).get("keep_laps", 3) or 0))
+    log.brief = not bool(cfg.get("detail_output", False))
+    log.say("")
     quick = "--quick" in args
     fast = "--full" not in args                  # 快速扫描（2026-12-06 起都这样）；--full 是开发时核对用的完整扫描
     limit = next((int(a) for a in args if a.isdigit()), scan.MAX_CHARS)
@@ -237,11 +273,22 @@ def main() -> int:
     else:
         plan = []
     intro(log, mode, plan, fast, quick)
+    if mode == "one":
+        fast = False                             # 四个页签都读：技能、装备都读它自己的，不照等级和同品级的算
+        log.say("  只读游戏上停着的这一个角色：翻「装备」「才能开花」「专用装备」「技能强化」四个页签，不换角色，任何强化、装备的按钮都不碰。")
+        log.say("  读完" + ("更新这个角色，再把它的品级和六格装备用于账号里所有角色（等级、星级、专武、技能不动）。" if for_all
+                          else "只更新这一个角色，别的都不动。") + "大约十几秒，扫的时候请别动模拟器。")
+        if load_account(acc_path) is None:
+            log.say(f"  × {'练度「' + prof.name + '」' if many else ''}还没有账号数据，这一项没地方写：先点一次「完整扫描」，以后再用「单个角色练度」更新。")
+            log.close()
+            return 1
     if mode == "account":
         log.say("  只试公主骑士强化那一段：读到什么、对账对成什么都打出来，不写账号数据。请先把游戏停在某个角色的「角色强化」页。")
     gd = gamedata_for_tools(cfg, log)
     if gd is None:
-        log.say("  × 没有游戏资料：角色名单和编号都出自它（PCRCalculator 的国服数据）。先在设置里填好模拟程序在哪，让它开一次。")
+        log.say("  × 没有游戏资料：角色名单和编号都出自它（PCRCalculator 的国服数据）。")
+        log.say("    可能的原因：PCRCalculator 的模拟程序还没成功开起来过；它的国服数据库没下下来。")
+        log.say("    怎么办：点界面上方「模拟」那一行把它开起来，等热身做完，再来一次。")
         log.close()
         return 1
     code = 0
@@ -267,26 +314,30 @@ def main() -> int:
             if other is not None:
                 other.finish(stage)
 
-    def hint(why: str) -> None:
+    def hint(why: str, said: bool = False) -> None:
         """停下了：进度里记一笔原因；告诉玩家怎么接着扫。"""
         if prog is None or not touched[0] or not prog.plan or not prog.path.exists():
             return
         prog.data["stop"] = why[:300]
         prog.save()
-        if "继续扫描" not in why:
+        if not said:                             # 上面「怎么办」里已经说过点「继续扫描」了就不再说
             log.say("  扫到的都记下了：弄好以后点「扫描角色和练度」里的「继续扫描」，从停下的地方接着扫，读过的不重读"
                     + ("（游戏别换角色最快）。" if "units" in prog.plan else f"（只补{prog.left()}）。"))
 
     try:
         units = scan.load_units(gd)
         log.say(f"  国服数据（{gd.version}）里玩家能拥有的角色有 {len(units)} 个。")
+        ready = ocr.available()                  # 先加载读字的组件、再连 MuMu：MuMu 的接口带着一份旧的运行库时，反过来会让整个程序崩掉（3221225477）
+        if ready and mode in ("full", "units", "continue", "one"):
+            for line in ocr.old_reader(u.name for u in units.values()):
+                log.say("  " + line)
         dev = Device.open(log)
         d = dev.describe()
         for line in dev.hello():
             log.say(line)
         log.event("device", **d)
         if not dev.can_touch:
-            raise Halt("MuMu 的触摸接口没连上，这一项做不了")
+            raise Halt("MuMu 的触摸接口没连上，这一项做不了", "no_touch")
         stop = StopFlag()
         watcher = HotkeyWatcher(stop, str(cfg.get("stop_key", "F12"))).start()
         human = Human(dev, HumanParams.from_dict(cfg.get("human")), stop)
@@ -301,9 +352,16 @@ def main() -> int:
                        on_progress=keep if (record and prog is not None) else None, gd=gd, fast=fast, resume=prog.walk if cont else None)
         if cont:
             sc.out.equip_ref.update(prog.data.get("equip_ref") or {})
-        if not ocr.available():
-            raise Halt("这台电脑上读字的组件没装好，读不了名字和等级：" + ocr.why_missing())
-        if mode == "account":                    # 只试公主骑士强化那一段：读到什么、对账对成什么都打出来，不写账号数据
+        if not ready:
+            raise Halt("这台电脑上读字的组件没装好，读不了名字和等级" + ocr.why_text(), "no_ocr")
+        if mode == "one":
+            t0 = time.time()
+            s = sc.one()
+            if write_one(s, gd, acc_path, prog_path, log, for_all):
+                log.say(f"  单个角色练度做完了（{time.time() - t0:.0f} 秒）" + (f"：练度「{prof.name}」" if many else "") + "。")
+            else:
+                code = 1
+        elif mode == "account":                  # 只试公主骑士强化那一段：读到什么、对账对成什么都打出来，不写账号数据
             res = sc.run_account()
             log.say(f"  公主骑士强化读到的：{json.dumps(res.knight, ensure_ascii=False)}")
             fit = knight.fit(gd, res.knight)
@@ -329,12 +387,13 @@ def main() -> int:
                 log.say(f"  {'练度「' + prof.name + '」' if many else ''}还没有账号数据，读到的没地方写：先点一次「完整扫描」。")
             elif left:
                 log.say(f"  ! 这几项这一次没读成：{'、'.join(NAMES[s] for s in left)}——账号数据里这几项还是原来的。")
+                log.say("    可能的原因：游戏弹出了讲解、公告，盖住了页面；网络慢、电脑太卡，页面没换过去；读的时候有人动了模拟器。上面写着停在哪一步。")
                 if prog is not None:
                     prog.data["stop"] = f"{'、'.join(NAMES[s] for s in left)}没读成"
                     prog.save()
-                    log.say("    在游戏里弄好以后（比如把讲解点完、关掉挡着的弹窗），点「扫描角色和练度」里的「继续扫描」，只补这几项，角色不重扫。")
+                    log.say("    怎么办：在游戏里弄好以后（把讲解点完、关掉挡着的弹窗），点「扫描角色和练度」里的「继续扫描」，只补这几项，角色不重扫。")
                 else:
-                    log.say("    在游戏里弄好以后（比如把讲解点完、关掉挡着的弹窗）再点一次这一项。")
+                    log.say("    怎么办：在游戏里弄好以后（把讲解点完、关掉挡着的弹窗）再点一次这一项。")
                 code = 1
             elif plan:
                 log.say(f"  {TITLES[mode]}做完了（{mins:.1f} 分钟）" + (f"：练度「{prof.name}」" if many else "") + f"，账号数据在 {acc_path.name}。")
@@ -344,8 +403,8 @@ def main() -> int:
         log.say(f"\n  已停止：{e}。")
         hint(f"按了停止（{e}）")
     except (Halt, DeviceError) as e:
-        log.say(f"\n  停下了：{e}")
-        hint(str(e))
+        reasons.tell(log.say, e)
+        hint(str(e), "继续扫描" in e.fix)
         code = 1
     except Exception as e:  # noqa: BLE001 —— 程序自己的错：写进记录再停
         log.crash(e)

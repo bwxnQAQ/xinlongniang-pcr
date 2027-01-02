@@ -113,6 +113,44 @@ def units_account(prev: Account | None, seen: Iterable[Any], gd: GameData, when:
     return acc, notes
 
 
+ONE_FIELDS = (("level", "等级"), ("rank", "品级"), ("love", "好感度"), ("rarity", "星级"), ("uniqueEqLv", "专武"), ("uniqueEq2Lv", "专武 2"),
+              ("skillLevel", "技能"), ("equipLevel", "装备"))
+
+
+def equip_text(equip: list[int]) -> str:
+    """六格装备写成六个字：数字 = 强化星数，· = 没穿或者还没开放。"""
+    return "".join("·" if e < 0 else str(e) for e in equip)
+
+
+def one_unit(prev: Account, seen: Any, gd: GameData, for_all: bool = False) -> tuple[Account, list[str]]:
+    """「单个角色练度」（2027-01-02 用户要的）：只更新读到的这一个角色（没读出来的项沿用原来的；账号里没有的加进去），别的都不动。
+    for_all：再把它的品级和六格装备写给账号里所有角色——等级、好感度、星级、专武、技能不动。返回（账号数据, 给人看的几句说明）。"""
+    acc = Account.from_json(prev.to_json())
+    unit = roster(gd).get(seen.uid)
+    name = unit.name if unit is not None else str(seen.uid)
+    old, blind = acc.units.get(seen.uid), []
+    new = acc.units[seen.uid] = unit_from_seen(seen, old, unit, blind)
+    notes: list[str] = []
+    show = lambda key, v: equip_text(v) if key == "equipLevel" else "/".join(map(str, v)) if key == "skillLevel" else \
+        "没有" if (key == "uniqueEqLv" and v <= 0) or (key == "uniqueEq2Lv" and v < 0) else str(v)      # noqa: E731
+    if old is None:
+        notes.append(f"账号数据里原来没有「{name}」：加进去了，现在一共 {len(acc.units)} 个角色。")
+    else:
+        diff = [f"{what} {show(key, getattr(old, key))} → {show(key, getattr(new, key))}" for key, what in ONE_FIELDS if getattr(old, key) != getattr(new, key)]
+        notes.append(f"「{name}」改了：{'，'.join(diff)}。" if diff else f"「{name}」和账号数据里原来的一样，没有要改的。")
+    if blind:
+        notes.append(f"这几项没读出来、原来也没有，按保守的写了（等级品级 1、星级 3、没专武、没穿装备、技能 1 级）：{'、'.join(blind)}。")
+    if for_all:
+        changed = 0
+        for u in acc.units.values():
+            if u.rank != new.rank or u.equipLevel != new.equipLevel:
+                u.rank, u.equipLevel = new.rank, list(new.equipLevel)
+                changed += 1
+        notes.append(f"品级 {new.rank}、装备 {equip_text(new.equipLevel)} 用于账号里全部 {len(acc.units)} 个角色了，其中 {changed} 个和原来不一样"
+                     "（装备一格一个字：数字是强化星数，· 是没穿或者还没开放）。")
+    return acc, notes
+
+
 def apply_alpha(acc: Account, prev: Account | None, gd: GameData, alpha: list[int] | None, alpha_all: bool | None = None,
                 alpha_why: str = "") -> list[str]:
     """阿尔法强化写进 acc。alpha：在游戏里读到的解锁了的节点；None = 没读出来（alpha_why 是原因），沿用上一份。

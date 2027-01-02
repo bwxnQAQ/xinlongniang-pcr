@@ -65,7 +65,7 @@ def pip_install(pkgs: list[str]) -> tuple[bool, str]:
             tail.append(line)
         return proc.wait() == 0, "".join(tail)
     except OSError as e:
-        print(f"   安装命令没能运行：{e}", flush=True)
+        print(f"   安装命令没能运行（多半是杀毒软件拦了）：{e}", flush=True)
         return False, str(e)
 
 
@@ -219,8 +219,11 @@ def ensure() -> bool:
             print(" 照理应该装进新龙娘pcr 的运行环境（venv），可这一次用的 Python 没被当成运行环境。")
             print(f" 把这个文件夹删掉：{venv_dir()}")
             print(" 再双击一次“新龙娘pcr.exe”，会重新准备运行环境再装（要联网，几分钟）。这个文件夹和龙娘pcr 共用，删了以后两个工具下次打开都会自己重新准备。")
+        elif any(k in said for k in ("No space left", "os error 112", "WinError 112", "磁盘空间不足")):
+            print(" C 盘满了：运行环境要几百 MB。清出 1 GB 以上的空间，再双击一次“新龙娘pcr.exe”就会接着装。")
         else:
-            print(" 多半是网络问题（连不上 PyPI）。检查网络（需要的话开着代理）以后，再双击一次“新龙娘pcr.exe”就会接着装。")
+            print(" 多半是网络问题（连不上 PyPI）；也可能是杀毒软件拦了安装。检查网络（需要的话开着代理）、把新龙娘pcr 的文件夹加进杀毒软件的信任区，"
+                  "再双击一次“新龙娘pcr.exe”就会接着装。")
         print(" 排查用：")
         for line in where_text():
             print(line)

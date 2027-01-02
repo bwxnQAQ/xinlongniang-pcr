@@ -310,7 +310,7 @@ class Survey:
             return None
         if res == "manual":
             r.log.say("      你来拖的话我量不出挪了多少，这次看图作废。")
-            raise Halt("看全图的时候改成了手动拖动，没法继续量")
+            raise Halt("看全图的时候改成了手动拖动，没法继续量", "survey_manual")
         tr.settle()
         now = r.look()
         if now.page != "map":
@@ -362,9 +362,9 @@ class Survey:
             if res == "changed":
                 return None
             if res == "manual":
-                raise Halt("拖回原位的时候改成了手动拖动")
+                raise Halt("拖回原位的时候改成了手动拖动", "survey_manual")
             r.pause(0.8)
-        raise Halt("看发光的格子也没能把地图拖回原位")
+        raise Halt("看发光的格子也没能把地图拖回原位", "survey_home")
 
     def run(self, seen: Seen) -> AreaMap | None:
         """seen 是刚进区域、停稳了的地图。看完会把地图拖回原位。画面中途变了返回 None。

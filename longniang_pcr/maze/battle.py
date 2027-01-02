@@ -22,7 +22,7 @@ from longniang_pcr.maze.state import INSIDE, Fight
 from longniang_pcr.ops.vision.battle import LIMIT
 from longniang_pcr.maze import team
 from longniang_pcr.maze.common import halt, names, tap_key, tap_wait
-from longniang_pcr.maze.loop import Ctx, Page
+from longniang_pcr.maze.loop import Ctx, Page, moved_ahead
 
 WIN_PAGES = ("win_crown", "win", "win_next")
 LOSE_PAGES = ("defeat", "defeat_next", "defeat_relic")
@@ -60,8 +60,8 @@ def _named(seen: Seen, name: str) -> Seen:
 
 def on_ready(ctx: Ctx, seen: Seen) -> None:
     s = ctx.state
-    if s.stage < INSIDE:                         # 一开始游戏就停在一局的战斗准备上：先回地图，从地图接手
-        if not ctx.opts.resume:
+    if s.stage < INSIDE:                         # 一开始游戏就停在一局的战斗准备上（或者开局三人是你自己选完、走到这里的）：先回地图，从地图接手
+        if not (ctx.opts.resume or moved_ahead(ctx)):
             halt(ctx, seen, "running_lap", "游戏停在一局进行中的「战斗准备」上，这一次没勾「接着打进行中的一局」，停下")
         tap_key(ctx, seen, "ready.map", "查看地图（接着打进行中的一局：先回地图）")
         return
@@ -69,8 +69,13 @@ def on_ready(ctx: Ctx, seen: Seen) -> None:
         tap_key(ctx, seen, "ready.map", "查看地图（不打这一场，回地图撤退）")
         return
     f = s.fight
-    if f is None or f.result is True:            # 不是从地图上走过来的（事件里打起来的那种）：从画面上的敌人看是哪种战斗
-        f = s.fight = _guess_fight(ctx, seen)
+    if f is None or f.result is True or not f.kind or not _same_fight(ctx, seen, f):
+        # 不是从地图上走过来的（事件里打起来的那种）、接手时就在打、你自己走过来的：从画面上的敌人看是哪种战斗
+        old, f = f, _guess_fight(ctx, seen)
+        if old is not None and old.result is False and not old.kind:     # 就是刚才输了的那一场（当时不知道是哪一场）：输过几次、哪几队输过接着算
+            f.lost, f.attempt = old.lost, old.attempt
+        s.fight = f
+    f.hands = ctx.hands()
     if not f.enemy_read and not _read_enemy(ctx, seen, f):
         ctx.keep_going()
         return
@@ -93,6 +98,18 @@ def on_ready(ctx: Ctx, seen: Seen) -> None:
     if n > 1:
         ctx.keep_going()
     tap_key(ctx, seen, "ready.fight", "挑战" if n == 1 else f"挑战（第 {n} 下：上一下点了 {READY_WAIT:.0f} 秒编队窗口还没出来）")
+
+
+def _same_fight(ctx: Ctx, seen: Seen, f: Fight) -> bool:
+    """眼前的「战斗准备」还是不是记着的那一场。没动过模拟器就是；这中间你动过的话，可能是你自己打完了那一场、走到了下一场：
+    左上角的标题（普通 / 极难 / 首领）或者敌人的名字读得出来、又和记着的不一样，就不是了。"""
+    if f.hands < 0 or f.hands == ctx.hands():
+        return True
+    title = ctx.eyes.ready_kind(seen.img)
+    if title and title != f.kind:
+        return False
+    name = (ctx.eyes.enemy(seen.img) or {}).get("name") if f.enemy_read and f.enemy else None
+    return not name or name == f.enemy
 
 
 def _guess_fight(ctx: Ctx, seen: Seen) -> Fight:
@@ -223,9 +240,9 @@ def on_battle(ctx: Ctx, seen: Seen) -> None:
     """战斗中：把全 SET 和四倍速点开，然后只等结果。打太久、画面一直不认识就停。"""
     s, r = ctx.state, ctx.r
     f = s.fight
-    if f is None:                                # 接手时就在战斗里：不知道是哪一场，照样等它打完
-        f = s.fight = Fight(kind="")
-        ctx.log.say("      接手时已经在战斗里了：不知道这是哪一场，等它打完。")
+    if f is None or (f.result is True and 0 <= f.hands != ctx.hands()):     # 接手时就在战斗里、上一场打完以后你自己开打了下一场：不知道是哪一场，照样等它打完
+        f = s.fight = Fight(kind="", hands=ctx.hands())
+        ctx.log.say("      到这里时已经在战斗里了（不是我开打的）：不知道这是哪一场，等它打完。")
     f.result, f.logged = None, False
     preparing = ctx.judge is not None and bool(ctx.judge.prepare_retry(s, single=team.is_single(ctx)))
     ctx.log.say("      …战斗中，等它打完" + ("（判断模块趁这段时间跑正常判断：万一打输了，重打用它的结果）" if preparing else ""))
@@ -309,14 +326,14 @@ def on_battle(ctx: Ctx, seen: Seen) -> None:
             ctx.log.shot(cur.img, "battle_too_long", png=True)
             ctx.log.event("halt", why="battle", seconds=round(now - t0, 1), cap=cap, teams=teams, timer=last_tm)
             if now - last_battle > GONE:
-                raise Halt("离开战斗画面超过 1 分钟还没出结果，停下")
+                raise Halt("离开战斗画面超过 1 分钟还没出结果，停下", "battle_gone")
             how = f"首领战派了 {teams} 队，每队按 {cap / teams:.0f} 秒算" if teams > 1 else f"一场按 {cap:.0f} 秒算"
             still = "计时器还在走，但已经等到两倍了" if now - last_tick <= TICK else f"计时器也有 {now - last_tick:.0f} 秒没动过了"
             frozen = ""
             if last_tm is not None and now - last_tick > 0.8 * (now - t0):
                 frozen = (f"。计时器从还剩 {last_tm} 秒起就没动过：游戏多半是卡在某个角色的大招动画上了（不是工具点错了），"
-                          f"场上是 {names(ctx, [u for t in f.teams for u in t])}。可以手动点一下画面看能不能跳过")
-            raise Halt(f"这场战斗打了超过 {now - t0:.0f} 秒还没结束（{how}；{still}）{frozen}")
+                          f"场上是 {names(ctx, [u for t in f.teams for u in t])}")
+            raise Halt(f"这场战斗打了超过 {now - t0:.0f} 秒还没结束（{how}；{still}）{frozen}", "battle_long")
         r.pause(0.5)
         cur = r.look()
 
@@ -434,7 +451,7 @@ def _again(ctx: Ctx, seen: Seen, why: str) -> None:
 def on_use_relic(ctx: Ctx, seen: Seen) -> None:
     """「发动迷宫遗物」：要不要用「星辉吐息」把这一场从失败改成胜利（仅限一次），「取消」「重新挑战」「发动」。
     2026-12-31 你定的：遗物不用掉，点「重新挑战」换队重打；「发动」不点。"""
-    if ctx.state.stage < INSIDE and not ctx.opts.resume:
+    if ctx.state.stage < INSIDE and not (ctx.opts.resume or moved_ahead(ctx)):
         halt(ctx, seen, "running_lap", "游戏停在一局进行中的「发动迷宫遗物」上，这一次没点「接着打」，不动它，停下")
     tap_key(ctx, seen, "userelic.retry", "重新挑战（遗物不用掉）")
 
@@ -444,7 +461,7 @@ def on_defeat(ctx: Ctx, seen: Seen) -> None:
     「跳过」（战斗跳过，没有奖励和过关分）绝不点。"""
     s = ctx.state
     if s.stage < INSIDE:                         # 一开始游戏就停在一场打输了的「战斗失败」上：点「重新挑战」进编队，编队那边会退回地图接手
-        if not ctx.opts.resume:
+        if not (ctx.opts.resume or moved_ahead(ctx)):
             halt(ctx, seen, "running_lap", "游戏停在一局进行中的「战斗失败」上，这一次没点「接着打」，不动它，停下")
         _again(ctx, seen, "接着打进行中的一局：先进编队，再退回地图接手")
         return

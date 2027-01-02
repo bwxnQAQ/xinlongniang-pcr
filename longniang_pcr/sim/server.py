@@ -23,6 +23,7 @@ EXE_NAMES = ("PCRCalculatorServer.exe", "PCRCalculatorServer")
 # 第一次启动、数据要现下时写的是「asset manager load cache failed for manifest version X」（接着下载）。两种都认。
 # （2026-12-04：以前只认前一种，新电脑第一次装 PCRCalculator 读不出国服数据版本、找不到数据库，必失败，第二次才过。）
 VERSION_LINE = re.compile(r"manifest version (\d+)")
+GIVE_UP_EVERY = 2.0           # 等模拟程序启动的时候，隔这么久看一次它是不是已经走不下去了
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -124,9 +125,10 @@ class Server:
         except (urllib.error.URLError, OSError, ValueError):
             return False
 
-    def wait_ready(self, timeout: float, tick: Callable[[float], None] | None = None) -> bool:
-        """等到能接请求。中途退出了、或者超时了返回 False。tick(已经等了几秒) 给界面报进度。"""
+    def wait_ready(self, timeout: float, tick: Callable[[float], None] | None = None, give_up: Callable[[], bool] | None = None) -> bool:
+        """等到能接请求。中途退出了、超时了、give_up() 说不用等了（见 netwatch.StartWatch）返回 False。tick(已经等了几秒) 给界面报进度。"""
         deadline = time.time() + timeout
+        look = time.time() + GIVE_UP_EVERY
         while time.time() < deadline:
             if not self.alive():
                 return False
@@ -135,6 +137,10 @@ class Server:
                 return True
             if tick:
                 tick(time.time() - self.started_at)
+            if give_up is not None and time.time() >= look:
+                if give_up():
+                    return False
+                look = time.time() + GIVE_UP_EVERY
             time.sleep(0.25)
         return False
 
